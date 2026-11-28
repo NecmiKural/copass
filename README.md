@@ -122,7 +122,7 @@ Hand-overs are written to `.copass/` in the project. The folder gets its own `.g
 | Kimi CLI | `kimi` | `~/.kimi-code/sessions/`, legacy `~/.kimi/sessions/` | from source | none (paste instead) |
 | Aider | `aider` | `.aider.chat.history.md` in the repo | from source | `aider --read .copass/latest.md` |
 | pi | `pi` | `~/.pi/agent/sessions/` | from source | `pi "<prompt>"` |
-| onerig (orchestrator runs) | `onerig` | `.onerig/runs/<run id>/` in the repository | ✓ | — (continue with `onerig resume`) |
+| onerig (orchestrator runs) | `onerig` | `.onerig/runs/<run id>/` in the repository | ✓ | none (continue with `onerig resume`) |
 
 An onerig run is listed while it is unfinished; from the run's worktree, `copass --from onerig --to codex` hands its current task to another agent. Only the goal is treated as the user's words; the task onerig's planner wrote is passed on as agent output.
 
