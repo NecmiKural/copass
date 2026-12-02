@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -109,6 +110,85 @@ test('the hand-over keeps the goal as the only prompt and the task as agent outp
   assert.equal(meta.cwd, worktree);
 });
 
+test('a task the user typed in onerig is labelled as theirs', async () => {
+  const { main, worktree } = repoWithWorktree();
+  const goal = 'Fix the typo in README\nIt says helo.';
+  runFiles(main, worktree, { goal, task_index: 1, issues: [], last_output_tail: '' });
+  const ref = join(main, '.onerig', 'runs', RUN);
+  const plan = {
+    tasks: [
+      {
+        id: 'owner-1',
+        title: 'Fix the typo in README',
+        instructions: goal,
+        acceptance: ['What the owner asked for is done.'],
+        lane: 'w2',
+        from_owner: true,
+      },
+    ],
+  };
+  writeTree(ref, { 'plan.json': plan });
+  const [candidate] = await onerig.findSessions(resolveProject(worktree), ctx);
+
+  const { meta, events } = await onerig.loadSession(candidate, ctx);
+  const s = assemble(meta, events);
+
+  assert.deepEqual(
+    s.prompts.map((p) => p.text),
+    [goal],
+  );
+  const reply = events.find((e) => e.kind === 'reply').text;
+  assert.match(reply, /^Current task 1 of 1 \(owner-1\), typed by the user in onerig, not written by its planner:/);
+  assert.doesNotMatch(reply, /planner, not by the user/);
+
+  const notBoolean = { tasks: [{ ...plan.tasks[0], from_owner: 'yes' }] };
+  writeTree(ref, { 'plan.json': notBoolean });
+  const { events: again } = await onerig.loadSession(candidate, ctx);
+  const plannerReply = again.find((e) => e.kind === 'reply').text;
+  assert.match(plannerReply, /^Current task 1 of 1 \(owner-1\), written by onerig.s planner, not by the user:/);
+});
+
+test('a run with no current task gives no task reply, and a task without criteria still does', async () => {
+  const { main, worktree } = repoWithWorktree();
+  const ref = join(main, '.onerig', 'runs', RUN);
+  const load = async () => {
+    const [candidate] = await onerig.findSessions(resolveProject(worktree), ctx);
+    return onerig.loadSession(candidate, ctx);
+  };
+
+  runFiles(main, worktree, { phase: 'paused', task_index: 0, issues: [], last_output_tail: '' });
+  rmSync(join(ref, 'plan.json'));
+  const missingPlan = (await load()).events;
+  assert.equal(missingPlan.some((e) => e.kind === 'reply'), false);
+  assert.equal(missingPlan.some((e) => e.kind === 'plan'), false);
+  assert.equal(missingPlan[0].kind, 'prompt');
+  assert.equal(missingPlan[0].text, 'Add retries to the HTTP client');
+
+  runFiles(main, worktree, { phase: 'paused', task_index: undefined, issues: [], last_output_tail: '' });
+  writeTree(ref, { 'plan.json': { tasks: [{ id: 'a', title: 'T', instructions: 'I', acceptance: ['done'] }] } });
+  const noIndex = (await load()).events;
+  assert.equal(noIndex.some((e) => e.kind === 'reply'), false);
+  assert.deepEqual(
+    noIndex.find((e) => e.kind === 'plan').items.map((i) => i.status),
+    ['pending'],
+  );
+
+  runFiles(main, worktree, { task_index: 3, issues: [], last_output_tail: '' });
+  const pastEnd = (await load()).events;
+  assert.equal(pastEnd.some((e) => e.kind === 'reply'), false);
+
+  writeTree(ref, { 'plan.json': {} });
+  assert.equal((await load()).events.some((e) => e.kind === 'reply' || e.kind === 'plan'), false);
+
+  runFiles(main, worktree, { task_index: 1, issues: undefined, last_output_tail: '' });
+  writeTree(ref, { 'plan.json': { tasks: [{ id: 'a', title: 'T', instructions: 'I' }] } });
+  const reply = (await load()).events.find((e) => e.kind === 'reply').text;
+  assert.equal(
+    reply,
+    ["Current task 1 of 1 (a), written by onerig's planner, not by the user:", 'T', 'I', 'Acceptance criteria:'].join('\n'),
+  );
+});
+
 test('finished runs, unknown formats and copied-in runs are not listed', async () => {
   for (const changes of [{ phase: 'done' }, { v: 2 }]) {
     const { main, worktree } = repoWithWorktree();
@@ -125,6 +205,7 @@ test('a run in a working phase counts as background and a failed run stops with 
   runFiles(main, worktree, { phase: 'executing', paused: undefined });
   const [working] = await onerig.findSessions(resolveProject(worktree), ctx);
   assert.equal(working.background, true);
+  assert.equal((await onerig.loadSession(working, ctx)).events.some((e) => e.kind === 'stop'), false);
 
   runFiles(main, worktree, { phase: 'failed', paused: undefined });
   const [failed] = await onerig.findSessions(resolveProject(worktree), ctx);

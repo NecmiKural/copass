@@ -8,10 +8,12 @@
  * nothing else. A run is listed while it is unfinished: paused, failed, or in
  * a working phase.
  *
- * The user's goal is the only text the user wrote. The current task was
- * derived from it by onerig's planner model, so it is passed on as a reply,
- * not as a prompt: copass tells the next agent that only prompts are the
- * user's instructions.
+ * The user's goal is the only text the user wrote. A planned task was derived
+ * from it by onerig's planner model, so it is passed on as a reply, not as a
+ * prompt: copass tells the next agent that only prompts are the user's
+ * instructions. A task the user typed in onerig itself (`@lane <text>`, marked
+ * `from_owner: true` in plan.json) has that same text as the run's goal, so it
+ * is already the prompt; its reply says the user typed it.
  */
 
 import { join } from 'node:path';
@@ -88,11 +90,18 @@ function planEvent(plan, taskIndex) {
   };
 }
 
+/** Who wrote the current task: the user typed it in onerig chat, or onerig's planner wrote it. */
+function taskAuthor(task) {
+  return task.from_owner === true
+    ? 'typed by the user in onerig, not written by its planner'
+    : "written by onerig's planner, not by the user";
+}
+
 function taskReply(state, plan) {
-  const task = plan?.tasks?.[(state.task_index ?? 0) - 1];
+  const task = plan?.tasks?.[state.task_index - 1];
   if (!task) return null;
   const lines = [
-    `Current task ${state.task_index} of ${plan.tasks.length} (${task.id}), written by onerig's planner, not by the user:`,
+    `Current task ${state.task_index} of ${plan.tasks.length} (${task.id}), ${taskAuthor(task)}:`,
     task.title,
     task.instructions,
     'Acceptance criteria:',
