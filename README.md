@@ -124,7 +124,7 @@ Hand-overs are written to `.copass/` in the project. The folder gets its own `.g
 | pi | `pi` | `~/.pi/agent/sessions/` | from source | `pi "<prompt>"` |
 | onerig (orchestrator runs) | `onerig` | `.onerig/runs/<run id>/` in the repository | ✓ | none (continue with `onerig resume`) |
 
-An onerig run is listed while it is unfinished; from the run's worktree, `copass --from onerig --to codex` hands its current task to another agent. Only the goal is treated as the user's words; the task onerig's planner wrote is passed on as agent output.
+An onerig run is listed while it is unfinished; from the run's worktree, `copass --from onerig --to codex` hands its current task to another agent. Only the goal is treated as the user's words; the task onerig's planner wrote is passed on as agent output. A task the user typed in onerig itself (an `@lane` message, marked `from_owner` in `plan.json`) is labelled as the user's words.
 
 "Verified" adapters were built from audits of each agent's current on-disk format and checked against real sessions; "from source" adapters follow the agent's upstream source and are tested with fixtures in the same format. A session belongs to a project when the agent recorded a working directory that is the project, a subdirectory of it, or another worktree of the same repository; a session started in a parent directory never matches, and a session from exactly this directory is preferred.
 
