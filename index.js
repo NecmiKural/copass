@@ -159,7 +159,7 @@ async function relay(values) {
 
   if (launchable) {
     out.write(`  Starting ${target.label}…${target.launchNote ? `\n  ${c.dim(target.launchNote)}` : ''}\n\n`);
-    const result = launchAgent(target, project.dir, ctx);
+    const result = launchAgent(target, project.dir, ctx, picked.session.meta);
     if ('error' in result) {
       const copied = copyToClipboard(built.handover);
       out.write(`  ${c.red(`Could not start ${target.label}${result.bin ? ` (\`${result.bin}\`)` : ''}: ${result.error}.`)}${copied ? ' The hand-over is on the clipboard instead.' : ''}\n\n`);

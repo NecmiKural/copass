@@ -517,3 +517,16 @@ export async function loadSession(candidate, ctx) {
 export function launch(prompt) {
   return ['opencode', ['--prompt', prompt]];
 }
+
+/**
+ * Reopen a session interactively with a first prompt.
+ * Evidence: OpenCode's root command takes --session and --prompt and the TUI
+ * submits --prompt into that session (opencode source at 54aff1be:
+ * packages/cli/src/commands/commands.ts and
+ * packages/cli-rs/crates/tui/src/features/startup.rs). OpenCode starts a new
+ * session for an unknown id; copass only passes ids it read from OpenCode's own
+ * database.
+ */
+export function resumeLaunch(id, prompt) {
+  return ['opencode', ['--session', id, '--prompt', prompt]];
+}

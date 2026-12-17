@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { launchAgent, POINTER_PROMPT } from '../lib/output.js';
+import * as codex from '../agents/codex.js';
+import { launchAgent, pointerPrompt, resumeAgent } from '../lib/output.js';
 import { escapeCmdArgument, escapeCmdCommand, prepareSpawn, resolveWindowsCommand } from '../lib/spawn.js';
 import { fixtureContext, tempDir } from './helpers.js';
 
@@ -103,25 +104,30 @@ test('prepareSpawn rejects a line break in an argument to a .cmd shim', () => {
   assert.match(plan.error, /line break/);
 });
 
+/** A Windows fixture project whose .cmd shim records its arguments and exits 3. */
+function spawnFixture() {
+  const dir = join(tempDir('copass-spawn-'), 'agent dir (x)');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'record.cjs'),
+    "const fs = require('node:fs'); const path = require('node:path'); fs.writeFileSync(path.join(__dirname, 'args.json'), JSON.stringify(process.argv.slice(2))); process.exit(3);\n",
+  );
+  writeFileSync(join(dir, 'copass-fixture.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0record.cjs" %*\r\n`);
+
+  const env = { PATH: dir, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  if (process.env.SystemRoot !== undefined) env.SystemRoot = process.env.SystemRoot;
+  if (process.env.ComSpec !== undefined) env.ComSpec = process.env.ComSpec;
+  return { dir, ctx: fixtureContext(dir, env) };
+}
+
 test(
   'launchAgent starts a Windows .cmd shim and every argument arrives unchanged',
   { skip: process.platform !== 'win32' && 'cmd.exe shims only run on Windows' },
   () => {
-    const dir = join(tempDir('copass-spawn-'), 'agent dir (x)');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      join(dir, 'record.cjs'),
-      "const fs = require('node:fs'); const path = require('node:path'); fs.writeFileSync(path.join(__dirname, 'args.json'), JSON.stringify(process.argv.slice(2))); process.exit(3);\n",
-    );
-    writeFileSync(join(dir, 'copass-fixture.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0record.cjs" %*\r\n`);
-
-    const env = { PATH: dir, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
-    if (process.env.SystemRoot !== undefined) env.SystemRoot = process.env.SystemRoot;
-    if (process.env.ComSpec !== undefined) env.ComSpec = process.env.ComSpec;
-    const ctx = fixtureContext(dir, env);
-
+    const { dir, ctx } = spawnFixture();
+    const source = { agent: 'codex', sessionId: '019a1b2c-3d4e-7f00-8a9b-0c1d2e3f4a5b' };
     const ARGS = [
-      POINTER_PROMPT,
+      pointerPrompt(source),
       '[copass: codex session 019a]',
       'say "hi" & exit',
       'a | b > c < d',
@@ -135,8 +141,44 @@ test(
       'C:\\dir\\',
       '',
     ];
-    const result = launchAgent({ launch: () => ['copass-fixture', ARGS] }, dir, ctx);
+    const result = launchAgent({ launch: () => ['copass-fixture', ARGS] }, dir, ctx, source);
     assert.deepEqual(result, { status: 3 });
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8')), ARGS);
   },
 );
+
+test(
+  'resumeAgent starts a Windows .cmd shim with the session id and resume prompt',
+  { skip: process.platform !== 'win32' && 'cmd.exe shims only run on Windows' },
+  () => {
+    const { dir, ctx } = spawnFixture();
+    const id = '019a1b2c-3d4e-7f00-8a9b-0c1d2e3f4a5b';
+    const source = { agent: 'claude-code', sessionId: 'c1d2e3f4-0000-4000-8000-000000000001' };
+    const result = resumeAgent(
+      { resumeLaunch: (id, prompt) => ['copass-fixture', ['resume', id, prompt]] },
+      id,
+      dir,
+      ctx,
+      source,
+    );
+    assert.deepEqual(result, { status: 3 });
+    assert.deepEqual(
+      JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8')),
+      ['resume', id, pointerPrompt(source, { resume: true })],
+    );
+  },
+);
+
+test('prepares codex resumeLaunch through cmd.exe on Windows', () => {
+  const id = '019a1b2c-3d4e-7f00-8a9b-0c1d2e3f4a5b';
+  const prompt = pointerPrompt({ agent: 'codex', sessionId: id }, { resume: true });
+  const [bin, args] = codex.resumeLaunch(id, prompt);
+  const isFile = setFile(['C:\\tools\\codex.cmd']);
+  const env = { Path: 'C:\\tools', ComSpec: 'C:\\Windows\\System32\\cmd.exe' };
+  const plan = prepareSpawn(bin, args, { platform: 'win32', env, isFile });
+  assert.equal(plan.file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.deepEqual(plan.args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.equal(plan.options.windowsVerbatimArguments, true);
+  assert.ok(plan.args[3].includes(escapeCmdArgument(id, true)));
+  assert.ok(plan.args[3].includes(escapeCmdArgument(prompt, true)));
+});
