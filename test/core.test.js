@@ -3,7 +3,8 @@ import { test } from 'node:test';
 
 import { assemble } from '../lib/assemble.js';
 import { redact } from '../lib/redact.js';
-import { renderHandover } from '../lib/render.js';
+import { localTime, renderHandover } from '../lib/render.js';
+import { renderTranscript } from '../lib/transcript.js';
 import { clip, extractConstraints, isCorrection, isNudge } from '../lib/text.js';
 
 const T = Date.UTC(2026, 9, 25, 10, 0);
@@ -228,6 +229,66 @@ test('render: the active plan item survives a long plan', () => {
   const s = assemble(meta, [{ kind: 'prompt', text: 'go', ts: at(0) }, { kind: 'plan', items, ts: at(1) }]);
   const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', budget: 4000 });
   assert.ok(doc.includes('step 40') && doc.includes('CURRENT FOCUS'));
+});
+
+test('render: the transcript pointer names the heading of the oldest shown exchange', () => {
+  const s = assemble(meta, sampleEvents());
+  const doc = renderHandover(s, null, { label: 'Claude Code', projectDir: '/p', transcriptPath: '.copass/t.md', nonce: 'n0' });
+  const heading = `## [${localTime(at(5))}] User`;
+  assert.ok(doc.includes(`The recent conversation above starts at the heading \`${heading}\` in it.`));
+  assert.ok(doc.includes('reading backwards from there costs less than reading the transcript from the top'));
+  assert.ok(renderTranscript(s, 'Claude Code').includes(heading), 'transcript contains the exact heading line');
+  assert.ok(!doc.includes(`## [${localTime(at(0))}] User`), 'the at(0) heading is not named');
+});
+
+test('render: the transcript anchor follows budget trimming of recent conversation', () => {
+  const events = [];
+  for (let i = 0; i < 4; i++) {
+    events.push({ kind: 'prompt', text: `turn ${i}`, ts: at(i * 10) });
+    events.push({ kind: 'reply', text: `${'x'.repeat(800)} reply ${i}`, final: true, ts: at(i * 10 + 1) });
+  }
+  const s = assemble(meta, events);
+  const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', transcriptPath: '.copass/t.md', budget: 1000, nonce: 'n0' });
+  assert.ok(doc.includes('earlier item(s) omitted'), 'older conversation blocks were dropped');
+  assert.ok(doc.includes(`The recent conversation above starts at the heading \`## [${localTime(at(30))}] User\` in it.`));
+  assert.ok(!doc.includes(`## [${localTime(at(20))}] User`));
+});
+
+test('render: a shared-minute prompt is named by its ordinal heading', () => {
+  const events = [
+    { kind: 'prompt', text: 'first', ts: at(0) },
+    { kind: 'reply', text: 'first reply', final: true, ts: at(0) },
+    { kind: 'compaction', summary: 'earlier', trigger: 'auto', ts: at(0) },
+    { kind: 'prompt', text: 'second', ts: at(0) },
+    { kind: 'reply', text: 'second reply', final: true, ts: at(0) },
+  ];
+  const s = assemble(meta, events);
+  const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', transcriptPath: '.copass/t.md', nonce: 'n0' });
+  const heading = `## [${localTime(at(0))}] User`;
+  assert.ok(doc.includes(`The recent conversation above starts at the 2nd heading \`${heading}\` in it.`));
+});
+
+test('render: no transcript anchor when the shown conversation starts at event 0', () => {
+  const s = assemble(meta, [
+    { kind: 'prompt', text: 'only turn', ts: at(0) },
+    { kind: 'reply', text: 'done', final: true, ts: at(1) },
+  ]);
+  const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', transcriptPath: '.copass/t.md', nonce: 'n0' });
+  assert.ok(doc.includes('Search it (grep)'));
+  assert.ok(!doc.includes('The recent conversation above starts at'));
+  assert.ok(!doc.includes('reading backwards from there'));
+});
+
+test('render: the plan is labelled as a snapshot to verify, not a live plan', () => {
+  const s = assemble(meta, sampleEvents());
+  const doc = renderHandover(s, null, { label: 'Claude Code', projectDir: '/p', nonce: 'n0' });
+  assert.ok(doc.includes("Claude Code's todo list as it stood when it stopped"));
+  assert.ok(doc.includes('snapshot, not a live plan'));
+  assert.ok(doc.includes('Check it against the repository'));
+  assert.ok(doc.includes('[x] done, [>] in progress, [ ] pending, [!] blocked'));
+  assert.ok(doc.includes('updated="'));
+  assert.ok(doc.includes('CURRENT FOCUS'));
+  assert.ok(!doc.includes("The agent's own plan/todo list"));
 });
 
 test('render: a file on another drive is listed as outside the project', { skip: process.platform !== 'win32' && 'drive letters exist only on Windows' }, () => {

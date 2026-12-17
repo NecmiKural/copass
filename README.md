@@ -36,9 +36,9 @@ The hand-over is an XML-tagged Markdown document, ordered the way models read be
 | `user_requests` | Every later request, oldest first |
 | `recent_conversation` | The last exchanges; the final one shows what the agent was doing when it stopped |
 | `work_done` | Files changed, commands with exit status, failures, and times the user corrected the agent |
-| `plan` | The agent's own todo list, with the current focus marked |
+| `plan` | The previous agent's todo list as it stood when it stopped, to verify rather than follow |
 | `repo_state` | Git state collected by copass at hand-over time, including the diff |
-| `pointers` | The full transcript copass saved next to the hand-over, the original log, how to reopen the session natively, the project's rule files |
+| `pointers` | The full transcript copass saved next to the hand-over, where the quoted conversation begins in it, the original log, how to reopen the session natively, the project's rule files |
 | `latest_request` | The user's last message verbatim, whether it was answered, queued prompts and unsent drafts |
 | `instruction` | Verify the repository first, treat "done/fixed/tests pass" as claims, restate the plan, then continue |
 
