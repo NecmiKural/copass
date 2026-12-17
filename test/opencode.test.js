@@ -43,6 +43,13 @@ CREATE TABLE todo (session_id text NOT NULL, content text NOT NULL, status text 
   time_created integer NOT NULL, time_updated integer NOT NULL, PRIMARY KEY (session_id, position));
 `;
 
+// V2.4+: packages/core/src/database/migration/20261029002625_session_part.ts (foreign keys left out).
+const PARTS_SCHEMA = `
+CREATE TABLE session_part (message_id text NOT NULL, session_id text NOT NULL, ordinal integer NOT NULL, type text NOT NULL,
+  call_id text, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL, PRIMARY KEY (message_id, ordinal));
+CREATE INDEX session_part_session_message_idx ON session_part (session_id, message_id, ordinal);
+`;
+
 /** A fixture database with every table, and small writers for both eras. */
 function createStore(home) {
   const file = join(home, '.local', 'share', 'opencode', 'opencode.db');
@@ -51,6 +58,7 @@ function createStore(home) {
   db.exec(SCHEMA);
   const seqs = new Map();
   let n = 0;
+  let partsReady = false;
   return {
     file,
     db,
@@ -63,7 +71,25 @@ function createStore(home) {
       const seq = seqs.get(session) ?? 0;
       seqs.set(session, seq + 1);
       const row = JSON.stringify({ ...data, time: { created: t(m), ...data.time } });
-      db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run(`msg_${String(++n).padStart(6, '0')}`, session, type, seq, t(m), t(m), row);
+      const id = `msg_${String(++n).padStart(6, '0')}`;
+      db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, session, type, seq, t(m), t(m), row);
+      return id;
+    },
+    part2(session, messageId, ordinal, m, data) {
+      if (!partsReady) {
+        db.exec(PARTS_SCHEMA);
+        partsReady = true;
+      }
+      db.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+        messageId,
+        session,
+        ordinal,
+        data.type,
+        data.type === 'tool' ? (data.id ?? null) : null,
+        t(m),
+        t(m),
+        JSON.stringify(data),
+      );
     },
     inbox(session, text, m, delivery = 'queue') {
       db.prepare('INSERT INTO session_inbox VALUES (?, ?, ?, ?, ?, ?, ?)').run(`msg_${String(++n).padStart(6, '0')}`, session, 'user', JSON.stringify({ text }), delivery, 0, t(m));
@@ -351,6 +377,78 @@ test('honours XDG_DATA_HOME and OPENCODE_DB, never writes to the store, tolerate
   assert.deepEqual(await opencode.findSessions(fx.project, fixtureContext(junk)), []);
   const missing = await opencode.loadSession({ id: 'ses_gone', agent: 'opencode', lastActivity: 1, ref: { file: join(junk, 'nope.db'), kind: 'v2' } }, ctx);
   assert.deepEqual(missing.events, []);
+});
+
+test('loads V2.4+ assistant content from session_part rows, parts before inline content', async () => {
+  const fx = projectFixture();
+  const { projectDir } = fx;
+  const s = createStore(fx.home);
+  s.session2('ses_parts', projectDir, 1, { title: 'Part rows' });
+  s.message2('ses_parts', 'user', 1, {
+    text: 'Fix the parser',
+    files: [{ mime: 'image/png', name: 'shot.png', uri: 'media:' + 'a'.repeat(64), source: { type: 'inline' } }],
+  });
+  const a = s.message2('ses_parts', 'assistant', 2, {
+    agent: 'build',
+    model,
+    finish: 'tool-calls',
+    content: [],
+    time: { completed: t(4) },
+  });
+  const partsA = {
+    0: { type: 'reasoning', text: 'secret chain of thought' },
+    1: { type: 'text', text: 'Looking at the parser.' },
+    2: toolPart('c1', 'edit', { path: 'parser.js', oldString: 'a', newString: 'b' }),
+    3: toolPart('c2', 'shell', { command: 'npm test' }, { content: [{ type: 'text', text: '1 test failed' }], metadata: { exit: 1 } }),
+    4: toolPart('c3', 'read', { path: 'logo.png' }, {
+      content: [{ type: 'file', uri: 'media:' + 'b'.repeat(64), mime: 'image/png', name: 'logo.png' }],
+    }),
+  };
+  for (const ordinal of [3, 0, 4, 2, 1]) s.part2('ses_parts', a, ordinal, 2, partsA[ordinal]);
+  s.message2('ses_parts', 'assistant', 4, {
+    agent: 'build',
+    model,
+    finish: 'tool-calls',
+    content: [{ type: 'text', text: 'Inline reply.' }],
+  });
+  const c = s.message2('ses_parts', 'assistant', 5, {
+    agent: 'build',
+    model,
+    finish: 'tool-calls',
+    content: [{ type: 'text', text: 'From inline.' }],
+  });
+  s.part2('ses_parts', c, 0, 5, { type: 'text', text: 'From parts.' });
+  const d = s.message2('ses_parts', 'assistant', 8, {
+    agent: 'build',
+    model,
+    finish: 'stop',
+    content: [],
+    time: { completed: t(9) },
+  });
+  s.part2('ses_parts', d, 0, 8, { type: 'text', text: 'Tests pass now.' });
+  s.close();
+
+  const ctx = fixtureContext(fx.home);
+  const found = await opencode.findSessions(fx.project, ctx);
+  const candidate = found.find((x) => x.id === 'ses_parts');
+  assert.equal(candidate.lastActivity, t(9));
+  const { meta, events } = await opencode.loadSession(candidate, ctx);
+  const session = assemble(meta, events);
+
+  assert.deepEqual(session.prompts.map((p) => p.text), ['Fix the parser\n[image attached]']);
+  const replies = events.filter((e) => e.kind === 'reply');
+  assert.deepEqual(replies.map((r) => r.text), ['Looking at the parser.', 'Inline reply.', 'From parts.\nFrom inline.', 'Tests pass now.']);
+  assert.equal(replies.at(-1).final, true);
+  const tools = events.filter((e) => e.kind === 'tool');
+  assert.deepEqual(tools.map((e) => e.tool), ['edit', 'shell', 'read']);
+  assert.equal(tools[0].target, join(projectDir, 'parser.js'));
+  assert.equal(tools[1].target, 'npm test');
+  assert.equal(tools[1].exit, 1);
+  assert.equal(tools[1].error, '1 test failed');
+  assert.equal(tools[2].target, join(projectDir, 'logo.png'));
+  assert.equal(tools[2].ok, true);
+  assert.ok(!JSON.stringify(events).includes('secret chain of thought'));
+  assert.equal(meta.model, 'anthropic/claude-sonnet-4-5');
 });
 
 test('launch starts the TUI with a first prompt', () => {

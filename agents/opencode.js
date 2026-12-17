@@ -15,13 +15,21 @@
  *   packages/schema/src/v1/session.ts                                      V1 message, part and tool-state shapes
  *   packages/core/src/database/migration/20260127222353_*.ts, v1.19.4 packages/core/src/session/sql.ts   V1 tables
  *   packages/cli/src/commands/commands.ts, v1.19.4 packages/opencode/src/cli/cmd/tui.ts   --session / --prompt flags
+ * Read at dev 54aff1be (v2.5.1): session_part rows
+ *   packages/core/src/database/migration/20261029002625_session_part.ts and packages/core/src/session/sql.ts (SessionPartTable)
+ *   packages/core/src/session/history.ts (withParts)
+ *   packages/core/src/session/projector.ts (insertMessage: assistant content goes to part rows, the message row keeps content: [])
+ *   packages/core/src/session/blob.ts (externalize: only tool file items and user files move to media: refs)
  *
  * Store: <XDG_DATA_HOME|~/.local/share>/opencode/opencode.db, the same path on
  * macOS, Linux and Windows ($OPENCODE_DB overrides the file name). One SQLite
  * file holds two eras side by side:
  *   V2 (2.x): session_v2 + session_message (typed rows: user, assistant with
  *     text/reasoning/tool content, compaction, shell, idle) + session_inbox
- *     (prompts typed but not yet delivered).
+ *     (prompts typed but not yet delivered). session_part: since 2.4.0
+ *     (2026-11-23) each assistant content part is one row (message_id, ordinal,
+ *     data) and the message row keeps an empty envelope. This is on by default;
+ *     `experimental.part_rows: false` keeps whole-message writes.
  *   V1 (1.x, still the latest release): session + message + part + todo. 2.x
  *     imports these into V2 and leaves the V1 rows in place, so V1 sessions are
  *     only listed when V2 does not have the id.
@@ -313,7 +321,7 @@ function idleEvents(d, ts, lastStop) {
   return [];
 }
 
-function v2Events(rows, queued, cwd) {
+function v2Events(rows, queued, parts, cwd) {
   const events = [];
   let model;
   let lastStop;
@@ -327,7 +335,8 @@ function v2Events(rows, queued, cwd) {
       if (text) next = [{ kind: 'prompt', text, ts }];
     } else if (row.type === 'assistant') {
       if (d.model?.id) model = `${d.model.providerID}/${d.model.id}`;
-      next = assistantV2(d, ts, cwd);
+      const own = parts.get(row.id);
+      next = assistantV2(own ? { ...d, content: [...own, ...(Array.isArray(d.content) ? d.content : [])] } : d, ts, cwd);
     } else if (row.type === 'shell') {
       next = [shellMessage(d, ts)];
     } else if (row.type === 'compaction') {
@@ -352,6 +361,20 @@ function queuedV2(db, tables, id) {
     rows.push(...all(db, "SELECT data AS body, time_created FROM session_pending WHERE session_id = ? AND type = 'user' ORDER BY admitted_seq", id));
   }
   return rows.map((r) => ({ text: cleanPrompt(tryJson(r.body)?.text), ts: r.time_created })).filter((q) => q.text);
+}
+
+/** V2.4+ assistant content parts by message id, in ordinal order; empty when the table is missing. */
+function partsV2(db, tables, id) {
+  const byMessage = new Map();
+  if (!tables.has('session_part')) return byMessage;
+  for (const row of all(db, 'SELECT message_id, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal', id)) {
+    const part = tryJson(row.data);
+    if (!part) continue;
+    const list = byMessage.get(row.message_id);
+    if (list) list.push(part);
+    else byMessage.set(row.message_id, [part]);
+  }
+  return byMessage;
 }
 
 // ── V1 messages ──────────────────────────────────────────────────────────
@@ -439,8 +462,8 @@ export async function loadSession(candidate, ctx) {
         loaded = v1Events(v1, parts, todos, candidate.cwd);
       } else {
         // V2, or a legacy session row whose history lives only in session_message.
-        const rows = all(db, 'SELECT type, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq', id);
-        loaded = v2Events(rows, queuedV2(db, tables, id), candidate.cwd);
+        const rows = all(db, 'SELECT id, type, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq', id);
+        loaded = v2Events(rows, queuedV2(db, tables, id), partsV2(db, tables, id), candidate.cwd);
       }
     } finally {
       db.close();
