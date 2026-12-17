@@ -14,9 +14,15 @@ test('writes owner-only files and a .gitignore, keeps the newest ten', () => {
   const dir = join(project, '.copass');
   assert.equal(readFileSync(join(dir, '.gitignore'), 'utf8').trim().split('\n').at(-1), '*');
   assert.equal(readFileSync(join(dir, 'latest.md'), 'utf8'), 'h11');
-  assert.equal(statSync(join(dir, 'latest.md')).mode & 0o777, 0o600);
   assert.ok(!existsSync(join(dir, 'handover-2026-01-01T00-00-00.md')), 'oldest pruned');
   assert.ok(existsSync(join(dir, 'handover-2026-01-01T00-11-00.md')));
+});
+
+test('writes owner-only files', { skip: process.platform === 'win32' && 'Windows has no POSIX permission bits: writeFileSync mode is ignored apart from read-only and stat reports 0o666' }, () => {
+  const project = tempDir('copass-out-');
+  for (let i = 0; i < 12; i++) writeHandover(handoverPaths(project, Date.UTC(2026, 0, 1, 0, i)), `h${i}`, `t${i}`);
+  const dir = join(project, '.copass');
+  assert.equal(statSync(join(dir, 'latest.md')).mode & 0o777, 0o600);
 });
 
 test('refuses a .copass symlink and never writes through a planted file symlink', () => {
@@ -58,5 +64,5 @@ test('resolveSkillCommand handles global bin, npx, and direct script paths', () 
     resolveSkillCommand({ argv1: '/home/u/.npm/_npx/123/node_modules/.bin/copass' }),
     'npx -y @necmikural/copass',
   );
-  assert.equal(resolveSkillCommand({ argv1: '/repo/index.js', root: '/repo' }), 'node "/repo/index.js"');
+  assert.equal(resolveSkillCommand({ argv1: '/repo/index.js', root: '/repo' }), `node "${join('/repo', 'index.js')}"`);
 });

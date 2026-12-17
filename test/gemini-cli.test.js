@@ -150,7 +150,7 @@ test('loads clean prompts, replies, tool outcomes, plan, compaction and the quot
   assert.equal(s.latest.started, false);
   assert.deepEqual(events.filter((e) => e.kind === 'reply').map((e) => e.text), ['Looking at the parser.', 'Unicode handled.']);
   assert.match(s.compaction.summary, /^<state_snapshot>/);
-  assert.deepEqual(s.files.map((f) => f.path), [`${projectDir}/parser.js`]);
+  assert.deepEqual(s.files.map((f) => f.path), [join(projectDir, 'parser.js')]);
   assert.equal(s.failures[0].target, 'npm test');
   assert.equal(s.failures[0].exit, 1);
   assert.match(s.failures[0].error, /1 failing/);
@@ -172,7 +172,7 @@ test('recovers edits and failing commands of older sessions from linked checkpoi
   const s = assemble(meta, events);
 
   assert.deepEqual(events.map((e) => e.kind), ['prompt', 'tool', 'tool', 'tool', 'tool', 'reply']);
-  assert.deepEqual(s.files.map((f) => [f.path, f.count]), [[`${projectDir}/login.js`, 2]]);
+  assert.deepEqual(s.files.map((f) => [f.path, f.count]), [[join(projectDir, 'login.js'), 2]]);
   assert.equal(s.failures.length, 1);
   assert.equal(s.failures[0].target, 'npm run build');
   assert.equal(s.failures[0].exit, 2);
@@ -226,7 +226,7 @@ test('places checkpoint-recovered tool calls in the turn that made them', async 
 
   assert.deepEqual(events.map((e) => e.kind), ['prompt', 'tool', 'reply', 'prompt', 'tool', 'reply']);
   assert.deepEqual(s.turns[0].tools.map((e) => e.target), ['npm run build']);
-  assert.deepEqual(s.turns[1].tools.map((e) => e.target), [`${projectDir}/app.js`], 'relative paths resolve against the launch dir');
+  assert.deepEqual(s.turns[1].tools.map((e) => e.target), [join(projectDir, 'app.js')], 'relative paths resolve against the launch dir');
   assert.equal(s.turns[1].tools[0].ts, Date.UTC(2026, 3, 2, 10, 15), 'still dated by the checkpoint when that is earlier');
 });
 

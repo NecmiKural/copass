@@ -229,3 +229,13 @@ test('render: the active plan item survives a long plan', () => {
   const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', budget: 4000 });
   assert.ok(doc.includes('step 40') && doc.includes('CURRENT FOCUS'));
 });
+
+test('render: a file on another drive is listed as outside the project', { skip: process.platform !== 'win32' && 'drive letters exist only on Windows' }, () => {
+  const s = assemble(meta, [
+    { kind: 'prompt', text: 'edit it', ts: at(0) },
+    { kind: 'tool', tool: 'Edit', action: 'edit', target: 'D:\\other\\a.js', ok: true, ts: at(1) },
+  ]);
+  const doc = renderHandover(s, null, { label: 'X', projectDir: 'C:\\proj', nonce: 'n0' });
+  assert.ok(doc.includes('Outside the project:'));
+  assert.ok(doc.includes('- D:\\other\\a.js'));
+});

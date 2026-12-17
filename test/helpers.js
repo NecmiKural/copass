@@ -6,9 +6,9 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-/** A fresh temporary directory, as a real path (macOS /var is a symlink to /private/var). */
+/** A fresh temporary directory, as a real path (macOS /var is a symlink to /private/var; Windows short names like RUNNER~1 resolve to the long form). */
 export function tempDir(prefix = 'copass-') {
-  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
 /**

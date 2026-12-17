@@ -161,7 +161,7 @@ test('reads the conversation from the active branch: prompts, replies, tools, pl
     assert.ok(!text.includes(absent), `${absent} must not reach the events`);
   }
 
-  assert.deepEqual(s.files.map((f) => f.path).sort(), [`${projectDir}/src/parser.js`, '/work/nested.js'].sort());
+  assert.deepEqual(s.files.map((f) => f.path).sort(), [join(projectDir, 'src', 'parser.js'), '/work/nested.js'].sort());
   const failure = s.failures.find((f) => f.target === 'npm test');
   assert.equal(failure.exit, 1);
   assert.equal(failure.error, '1 test failed: parser.spec.js\n\nCommand exited with code 1');
@@ -236,7 +236,7 @@ test('reads v1 sessions (no ids, linear, model in the header)', async () => {
   assert.equal(meta.model, 'claude-opus-4-5');
   assert.equal(s.failures[0].target, 'npm test');
   assert.equal(s.failures[0].exit, 1);
-  assert.equal(events.find((e) => e.action === 'read').target, `${projectDir}/main.ts`, 'relative tool paths resolve against the session cwd');
+  assert.equal(events.find((e) => e.action === 'read').target, join(projectDir, 'main.ts'), 'relative tool paths resolve against the session cwd');
 });
 
 test('honours PI_CODING_AGENT_DIR, PI_CODING_AGENT_SESSION_DIR and the sessionDir setting (flat directories)', async () => {
