@@ -51,8 +51,8 @@ CREATE INDEX session_part_session_message_idx ON session_part (session_id, messa
 `;
 
 /** A fixture database with every table, and small writers for both eras. */
-function createStore(home) {
-  const file = join(home, '.local', 'share', 'opencode', 'opencode.db');
+function createStore(home, name = 'opencode.db') {
+  const file = join(home, '.local', 'share', 'opencode', name);
   mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(SCHEMA);
@@ -449,6 +449,58 @@ test('loads V2.4+ assistant content from session_part rows, parts before inline 
   assert.equal(tools[2].ok, true);
   assert.ok(!JSON.stringify(events).includes('secret chain of thought'));
   assert.equal(meta.model, 'anthropic/claude-sonnet-4-5');
+});
+
+test('reads opencode.db and channel databases, skips preview and non-matching files, dedups by newest activity', async () => {
+  const fx = projectFixture();
+  const { projectDir } = fx;
+  const dataDir = join(fx.home, '.local', 'share', 'opencode');
+
+  const stable = createStore(fx.home);
+  stable.session2('ses_stable', projectDir, 10);
+  stable.message2('ses_stable', 'user', 10, { text: 'stable prompt' });
+  stable.session2('ses_dup', projectDir, 5);
+  stable.message2('ses_dup', 'user', 5, { text: 'old copy' });
+  stable.close();
+
+  const local = createStore(fx.home, 'opencode-local.db');
+  local.session2('ses_local', projectDir, 20);
+  local.message2('ses_local', 'user', 20, { text: 'local prompt' });
+  local.session2('ses_dup', projectDir, 15);
+  local.message2('ses_dup', 'user', 15, { text: 'new copy' });
+  const localFile = local.file;
+  local.close();
+
+  const oc = createStore(fx.home, 'opencode-oc-opentui-next.db');
+  oc.session2('ses_oc', projectDir, 25);
+  oc.message2('ses_oc', 'user', 25, { text: 'oc prompt' });
+  oc.close();
+
+  const preview = createStore(fx.home, 'opencode-next.db');
+  preview.session2('ses_preview', projectDir, 30);
+  preview.message2('ses_preview', 'user', 30, { text: 'preview prompt' });
+  preview.close();
+
+  const bakSrc = createStore(tempDir('copass-bak-src-'));
+  bakSrc.session2('ses_bak', projectDir, 35);
+  bakSrc.message2('ses_bak', 'user', 35, { text: 'bak prompt' });
+  writeFileSync(join(dataDir, 'opencode-local.db.bak'), readFileSync(bakSrc.file));
+  bakSrc.close();
+
+  const ctx = fixtureContext(fx.home);
+  const found = await opencode.findSessions(fx.project, ctx);
+  assert.deepEqual(found.map((c) => c.id), ['ses_oc', 'ses_local', 'ses_dup', 'ses_stable']);
+  assert.equal(found.find((c) => c.id === 'ses_dup').ref.file, localFile, 'the newer copy wins');
+
+  const localCandidate = found.find((c) => c.id === 'ses_local');
+  const { meta, events } = await opencode.loadSession(localCandidate, ctx);
+  assert.equal(meta.logFile, localFile);
+  assert.deepEqual(events.filter((e) => e.kind === 'prompt').map((e) => e.text), ['local prompt']);
+  assert.ok(!found.some((c) => ['ses_preview', 'ses_bak'].includes(c.id)));
+
+  const onlyMain = await opencode.findSessions(fx.project, fixtureContext(fx.home, { OPENCODE_DB: 'opencode.db' }));
+  assert.deepEqual(onlyMain.map((c) => c.id), ['ses_stable', 'ses_dup']);
+  assert.ok(onlyMain.every((c) => c.ref.file === join(dataDir, 'opencode.db')));
 });
 
 test('launch starts the TUI with a first prompt', () => {

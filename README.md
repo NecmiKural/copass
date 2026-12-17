@@ -115,7 +115,7 @@ Hand-overs are written to `.copass/` in the project. The folder gets its own `.g
 | Cline (CLI and VS Code extension) | `cline` | `~/.cline/data/`, the extension's `globalStorage` | ✓ | `cline --tui "<prompt>"` |
 | Gemini CLI | `gemini-cli` | `~/.gemini/tmp/` | ✓ | `gemini -i "<prompt>"` |
 | Cursor (`cursor-agent` CLI) | `cursor` | `~/.cursor/chats/`, `~/.cursor/projects/` | from source | `cursor-agent "<prompt>"` |
-| OpenCode | `opencode` | `~/.local/share/opencode/opencode.db` | from source | `opencode --prompt "<prompt>"` |
+| OpenCode | `opencode` | `~/.local/share/opencode/opencode.db` (and `opencode-<channel>.db`) | from source | `opencode --prompt "<prompt>"` |
 | Goose | `goose` | Goose `sessions/sessions.db` | from source | `goose run -s --text "<prompt>"` |
 | Factory Droid | `factory` | `~/.factory/sessions/` | from source | `droid "<prompt>"` |
 | Qwen Code | `qwen` | `~/.qwen/projects/` | from source | `qwen -i "<prompt>"` |

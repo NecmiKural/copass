@@ -15,15 +15,24 @@
  *   packages/schema/src/v1/session.ts                                      V1 message, part and tool-state shapes
  *   packages/core/src/database/migration/20260127222353_*.ts, v1.19.4 packages/core/src/session/sql.ts   V1 tables
  *   packages/cli/src/commands/commands.ts, v1.19.4 packages/opencode/src/cli/cmd/tui.ts   --session / --prompt flags
- * Read at dev 54aff1be (v2.5.1): session_part rows
+ * Read at dev 54aff1be (v2.5.1): session_part rows and channel databases
+ *   packages/cli/src/database-path.ts (databasePath: $OPENCODE_DB picks the file;
+ *     otherwise latest/dev/beta/next/prod builds use opencode.db and other build
+ *     channels use opencode-<channel>.db, invalid characters replaced by '-')
+ *   packages/core/src/database/v1-migration.bun.ts (nextPath: opencode-next.db is
+ *     the old V2 preview with a different schema, imported by 2.x into its own database)
  *   packages/core/src/database/migration/20261029002625_session_part.ts and packages/core/src/session/sql.ts (SessionPartTable)
  *   packages/core/src/session/history.ts (withParts)
  *   packages/core/src/session/projector.ts (insertMessage: assistant content goes to part rows, the message row keeps content: [])
  *   packages/core/src/session/blob.ts (externalize: only tool file items and user files move to media: refs)
  *
- * Store: <XDG_DATA_HOME|~/.local/share>/opencode/opencode.db, the same path on
- * macOS, Linux and Windows ($OPENCODE_DB overrides the file name). One SQLite
- * file holds two eras side by side:
+ * Store: <XDG_DATA_HOME|~/.local/share>/opencode/ holds opencode.db plus
+ * opencode-<channel>.db when the build channel compiled into the binary is not
+ * latest, dev, beta, next or prod (a from-source build is 'local'); every such
+ * file in the data directory is read, opencode.db first. $OPENCODE_DB, when
+ * set and not ':memory:', picks that one file instead and channel files are
+ * ignored. Each file has the same layout on macOS, Linux and Windows and holds
+ * two eras side by side:
  *   V2 (2.x): session_v2 + session_message (typed rows: user, assistant with
  *     text/reasoning/tool content, compaction, shell, idle) + session_inbox
  *     (prompts typed but not yet delivered). session_part: since 2.4.0
@@ -34,13 +43,15 @@
  *     imports these into V2 and leaves the V1 rows in place, so V1 sessions are
  *     only listed when V2 does not have the id.
  * Subagent sessions (parent_id) and archived sessions are never listed. The
- * pre-SQLite JSON storage (storage/{session,message,part}) and the V2 preview
- * database opencode-next.db are not read.
+ * pre-SQLite JSON storage (storage/{session,message,part}) is not read.
+ * opencode-next.db is not read either: it is the old V2 preview database with a
+ * different schema (project, session, session_message), which 2.x imports into
+ * its own database.
  */
 
 import { isAbsolute, resolve } from 'node:path';
 
-import { statSafe, tryJson } from '../lib/fsx.js';
+import { listDir, statSafe, tryJson } from '../lib/fsx.js';
 import { openReadOnly } from '../lib/sqlite.js';
 
 export const name = 'opencode';
@@ -93,10 +104,17 @@ const V1_USERS =
 const V1_TEXT = `SELECT json_extract(data, '$.text') AS text FROM part WHERE message_id = ? AND json_extract(data, '$.type') = 'text'
   AND COALESCE(json_extract(data, '$.synthetic'), 0) = 0 AND COALESCE(json_extract(data, '$.ignored'), 0) = 0 ORDER BY id`;
 
-function dbPath(ctx) {
+const CHANNEL_DB = /^opencode-[A-Za-z0-9._-]+\.db$/;
+
+function dbPaths(ctx) {
   const data = resolve(ctx.env.XDG_DATA_HOME || resolve(ctx.home, '.local', 'share'), 'opencode');
   const file = ctx.env.OPENCODE_DB;
-  return file && file !== ':memory:' ? resolve(data, file) : resolve(data, 'opencode.db');
+  if (file && file !== ':memory:') return [resolve(data, file)];
+  const channels = listDir(data)
+    .filter((d) => d.isFile() && CHANNEL_DB.test(d.name) && d.name !== 'opencode-next.db')
+    .map((d) => d.name)
+    .sort();
+  return [resolve(data, 'opencode.db'), ...channels.map((n) => resolve(data, n))];
 }
 
 /** Rows of a read-only query; [] when the table or column is missing in this version. */
@@ -152,9 +170,7 @@ function probe(db, project, sessions, lastSql, previewOf, memo) {
  * @param {import('./index.js').Context} ctx
  * @returns {Promise<import('./index.js').Candidate[]>}
  */
-export async function findSessions(project, ctx) {
-  const file = dbPath(ctx);
-  if (!statSafe(file)) return [];
+async function findInFile(file, project, ctx) {
   const db = await openReadOnly(file);
   if (!db) return [];
   try {
@@ -169,22 +185,33 @@ export async function findSessions(project, ctx) {
       const rows = probe(db, project, all(db, V1_SESSIONS(tables.has('session_v2'))), V1_LAST, (id) => previewV1(db, id), memo);
       found.push(...rows.map((r) => ({ ...r, kind: 'v1' })));
     }
-    return found
-      .map(({ s, score, preview, lastActivity, kind }) => ({
-        agent: name,
-        id: s.id,
-        lastActivity,
-        score,
-        cwd: s.directory,
-        title: s.title && !DEFAULT_TITLE.test(s.title) ? s.title : undefined,
-        preview: preview || undefined,
-        current: ctx.env.OPENCODE_SESSION_ID === s.id,
-        ref: { file, kind, startedAt: s.time_created },
-      }))
-      .sort((a, b) => b.lastActivity - a.lastActivity);
+    return found.map(({ s, score, preview, lastActivity, kind }) => ({
+      agent: name,
+      id: s.id,
+      lastActivity,
+      score,
+      cwd: s.directory,
+      title: s.title && !DEFAULT_TITLE.test(s.title) ? s.title : undefined,
+      preview: preview || undefined,
+      current: ctx.env.OPENCODE_SESSION_ID === s.id,
+      ref: { file, kind, startedAt: s.time_created },
+    }));
   } finally {
     db.close();
   }
+}
+
+export async function findSessions(project, ctx) {
+  const byId = new Map();
+  for (const file of dbPaths(ctx)) {
+    if (!statSafe(file)) continue;
+    for (const candidate of await findInFile(file, project, ctx)) {
+      const prev = byId.get(candidate.id);
+      // Files are in priority order (opencode.db first), so ties keep the earlier copy.
+      if (!prev || candidate.lastActivity > prev.lastActivity) byId.set(candidate.id, candidate);
+    }
+  }
+  return [...byId.values()].sort((a, b) => b.lastActivity - a.lastActivity);
 }
 
 // ── Tools ────────────────────────────────────────────────────────────────
