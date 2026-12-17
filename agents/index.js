@@ -24,7 +24,9 @@
  *   launch(prompt, ctx): [bin, args] | null
  *     How to start the agent interactively with a first prompt (for --to);
  *     null when the agent cannot be started that way from a shell. ctx lets
- *     an adapter point at a binary installed off PATH. Optional export
+ *     an adapter point at a binary installed off PATH. bin is a command name
+ *     or an absolute path; on Windows copass itself finds .exe/.com/.cmd/.bat
+ *     through PATH and PATHEXT and starts .cmd/.bat through cmd.exe. Optional export
  *     launchNote: a line copass prints when the first prompt is not delivered.
  *
  * Adapters read paths from ctx.home / ctx.env (never os.homedir() or
