@@ -74,6 +74,7 @@ npm link            # puts `copass` on your PATH
 ```sh
 copass                      # hand over the most recent session in this project (clipboard + .copass/latest.md)
 copass --to claude-code     # start the next agent here with the hand-over
+copass --return --to codex   # back to your own Codex session with only what it missed
 copass list                 # every session copass can see for this project, newest first
 copass --from codex         # only consider Codex sessions
 copass --session 3f2a       # a specific session (id prefix from `copass list`)
@@ -90,6 +91,7 @@ Hand-overs are written to `.copass/` in the project. The folder gets its own `.g
 | Option | Meaning |
 | --- | --- |
 | `--to <agent>` | Start that agent in the project with a short prompt that points at `.copass/latest.md` |
+| `--return` | With `--to`: reopen that agent's latest session here and hand over only what it missed |
 | `--from <agent>` | Only look at this agent's sessions |
 | `--session <id>` | Use a specific session (prefix match) |
 | `--goal "<text>"` | The next agent's task (default: continue the last request) |
@@ -125,6 +127,8 @@ Hand-overs are written to `.copass/` in the project. The folder gets its own `.g
 | onerig (orchestrator runs) | `onerig` | `.onerig/runs/<run id>/` in the repository | ✓ | none (continue with `onerig resume`) |
 
 An onerig run is listed while it is unfinished; from the run's worktree, `copass --from onerig --to codex` hands its current task to another agent. Only the goal is treated as the user's words; the task onerig's planner wrote is passed on as agent output. A task the user typed in onerig itself (an `@lane` message, marked `from_owner` in `plan.json`) is labelled as the user's words.
+
+`copass --return --to <agent>` reopens that agent's own latest session in this directory and hands over only what it missed. It supports three agents, reopening them as `claude --resume <id> "<prompt>"`, `codex resume <id> "<prompt>"`, and `opencode --session <id> --prompt "<prompt>"`. The cut is found from the target session's own log: the `[copass: ...]` marker in copass's launch prompt, or the `session` attribute of a pasted hand-over. A hand-over the agent read through the skill (`copass --stdout` inside the agent) leaves no such mark, so the whole source session goes over. Every fallback — no resumable session, a target session newer than the source, nothing new since the last hand-over, an unreadable session, or a store error — starts a new session with the full hand-over instead.
 
 "Verified" adapters were built from audits of each agent's current on-disk format and checked against real sessions; "from source" adapters follow the agent's upstream source and are tested with fixtures in the same format. A session belongs to a project when the agent recorded a working directory that is the project, a subdirectory of it, or another worktree of the same repository; a session started in a parent directory never matches, and a session from exactly this directory is preferred.
 
