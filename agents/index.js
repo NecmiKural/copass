@@ -24,8 +24,16 @@
  *   launch(prompt, ctx): [bin, args] | null
  *     How to start the agent interactively with a first prompt (for --to);
  *     null when the agent cannot be started that way from a shell. ctx lets
- *     an adapter point at a binary installed off PATH. Optional export
+ *     an adapter point at a binary installed off PATH. bin is a command name
+ *     or an absolute path; on Windows copass itself finds .exe/.com/.cmd/.bat
+ *     through PATH and PATHEXT and starts .cmd/.bat through cmd.exe. Optional export
  *     launchNote: a line copass prints when the first prompt is not delivered.
+ *
+ *   resumeLaunch(id, prompt, ctx): [bin, args] | null   (optional)
+ *     How to reopen session `id` (one that findSessions returned; copass passes
+ *     only ids matching SESSION_ID) interactively in the project directory with
+ *     a first prompt, for --return. Leave it out when the agent's CLI cannot
+ *     take a prompt on resume. Started like launch (on Windows, shims via cmd.exe).
  *
  * Adapters read paths from ctx.home / ctx.env (never os.homedir() or
  * process.env directly) so tests can point them at fixture directories,

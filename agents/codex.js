@@ -606,3 +606,13 @@ export async function loadSession(candidate, ctx) {
 export function launch(prompt) {
   return ['codex', [prompt]];
 }
+
+/**
+ * Reopen a session interactively with a first prompt.
+ * Evidence: `codex resume --help` (codex-cli 0.173.0) prints
+ * `Usage: codex resume [OPTIONS] [SESSION_ID] [PROMPT]`, PROMPT = "Optional user
+ * prompt to start the session".
+ */
+export function resumeLaunch(id, prompt) {
+  return ['codex', ['resume', id, prompt]];
+}

@@ -195,7 +195,7 @@ test('loads a current session: prompts, tools, plan, compaction, quota stop', as
   assert.deepEqual(replies.map((r) => [r.final, r.partial]), [[false, false], [true, false], [false, true]], 'a step that never ended is partial');
   assert.ok(!events.some((e) => /private reasoning|subagent noise|cron says|Today is/.test(e.text ?? '')));
 
-  assert.deepEqual(s.files.map((f) => f.path), [`${projectDir}/src/parser.js`], 'relative tool paths resolve against the session cwd');
+  assert.deepEqual(s.files.map((f) => f.path), [join(projectDir, 'src', 'parser.js')], 'relative tool paths resolve against the session cwd');
   const bash = events.find((e) => e.tool === 'Bash');
   assert.deepEqual([bash.action, bash.target, bash.ok, bash.exit], ['command', 'npm test', false, 1]);
   assert.equal(bash.error, 'ERROR: Command failed with exit code: 1.\n1 test failed: parser.spec.js');
@@ -385,7 +385,7 @@ test('loads a legacy session from its wire journal', async () => {
   assert.equal(events.filter((e) => e.target === 'npm run lint').length, 1, 'streamed ToolCallPart arguments complete the call');
   assert.ok(!events.some((e) => e.tool === 'SetTodoList'));
   assert.deepEqual(s.plan.items.map((i) => [i.text, i.status]), [['fix tests', 'active'], ['ship', 'pending']]);
-  assert.deepEqual(s.files.map((f) => f.path), [`${projectDir}/src/a.js`]);
+  assert.deepEqual(s.files.map((f) => f.path), [join(projectDir, 'src', 'a.js')]);
 
   assert.equal(s.compaction.summary, 'Summary: tests were failing on the parser.', 'the journal marks the compaction, context.jsonl holds the text');
   assert.equal(s.latest.interrupted, true);

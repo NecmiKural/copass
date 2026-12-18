@@ -15,10 +15,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { ADAPTERS, AGENT_NAMES, adapterByName } from './agents/index.js';
-import { canLaunch, copyToClipboard, launchAgent, writeHandover } from './lib/output.js';
+import { canLaunch, canResume, copyToClipboard, launchAgent, resumeAgent, writeHandover } from './lib/output.js';
 import { resolveProject } from './lib/project.js';
 import { redact } from './lib/redact.js';
-import { buildHandover, defaultContext, findCandidates, pickSession } from './lib/relay.js';
+import { buildHandover, defaultContext, findCandidates, findReturn, pickSession } from './lib/relay.js';
+import { localTime } from './lib/render.js';
 import { installSkill, resolveSkillCommand } from './lib/skill.js';
 import { oneLine } from './lib/text.js';
 
@@ -60,6 +61,7 @@ Usage:
 
 Relay options:
   --to <agent>        Start that agent here with the hand-over, e.g. --to codex
+  --return            With --to: reopen that agent's latest session here and hand over only what it missed (claude-code, codex, opencode)
   --from <agent>      Only consider this agent's sessions
   --session <id>      A specific session (id prefix from \`copass list\`)
   --goal "<text>"     What the next agent should do (default: continue the last request)
@@ -94,12 +96,20 @@ async function relay(values) {
   for (const e of values.exclude ?? []) checkAgent(e, '--exclude');
   const budget = values.budget === undefined ? undefined : Number(values.budget);
   if (budget !== undefined && !(budget >= 1000)) throw new UsageError('--budget must be a number of tokens, at least 1000.');
+  if (values.return && !values.to) throw new UsageError('--return needs --to <agent>: the agent whose own session copass reopens.');
+  if (values.return && values.from && values.from === values.to) {
+    throw new UsageError(`--return --to ${values.to} --from ${values.from}: the work to hand over must come from another agent's session.`);
+  }
 
   const project = resolveProject(values.dir ?? process.cwd());
   const ctx = defaultContext();
   const all = await findCandidates(
     project,
-    { from: values.from, exclude: values.exclude, includeSelf: values['include-self'] || Boolean(values.session) },
+    {
+      from: values.from,
+      exclude: values.return ? [...(values.exclude ?? []), values.to] : values.exclude,
+      includeSelf: values['include-self'] || Boolean(values.session),
+    },
     ctx,
   );
   const candidates = values.session ? all.filter((c) => c.id.startsWith(values.session)) : all;
@@ -112,7 +122,48 @@ async function relay(values) {
   if (!picked) throw new Error('Found sessions, but none with a conversation copass could read. Run with COPASS_DEBUG=1 for details.');
 
   const now = Date.now();
-  const built = buildHandover(picked, project, { budget, goal: values.goal, redact: scrub, now });
+  const target = values.to ? adapterByName(values.to) : null;
+  const sourceLabel = picked.adapter.label;
+  const targetLabel = target?.label ?? values.to;
+  let ret = null;
+  let fallback = null;
+  let fallbackNote = null;
+  if (values.return) {
+    if (!canResume(target, ctx)) {
+      fallback = 'no-resume';
+    } else {
+      ret = await findReturn(project, values.to, picked, all, ctx);
+      if (ret.fallback) fallback = ret.fallback;
+    }
+    if (fallback === 'no-resume') {
+      fallbackNote = `${targetLabel} can't reopen a session with a prompt — starting a new one with the full hand-over.`;
+    } else if (fallback === 'no-session') {
+      fallbackNote = `No ${targetLabel} session from this directory to return to — starting a new one with the full hand-over.`;
+    } else if (fallback === 'target-newer') {
+      fallbackNote = `${targetLabel}'s session ${String(ret.resume.id).slice(0, 8)} is newer than this ${sourceLabel} session — nothing to return with; starting a new one with the full hand-over.${ret.resumeCommand ? ` Reopen it instead with: ${ret.resumeCommand}` : ''}`;
+    } else if (fallback === 'nothing-new') {
+      fallbackNote = `${sourceLabel} has done nothing since ${targetLabel} last received it — starting a new one with the full hand-over.`;
+    } else if (fallback === 'unreadable') {
+      fallbackNote = `Could not read ${targetLabel}'s session ${String(ret.resume.id).slice(0, 8)} — starting a new one with the full hand-over.`;
+    }
+  }
+
+  const buildOptions = { budget, goal: values.goal, redact: scrub, now };
+  let returning = Boolean(values.return && ret && !fallback);
+  const resumeInfo = returning ? { label: targetLabel, sessionId: ret.resume.id, since: ret.since, others: ret.others } : null;
+  let built;
+  if (returning) {
+    built = buildHandover(picked, project, { ...buildOptions, resume: resumeInfo });
+    if (built.storeError) {
+      fallbackNote = `Could not save .copass/latest.md (${built.storeError.message}) — ${targetLabel} reopens its session from that file, so without it there is nothing to resume with; starting a new one with the full hand-over.`;
+      ret = null;
+      returning = false;
+      built = buildHandover(picked, project, buildOptions);
+    }
+  } else {
+    built = buildHandover(picked, project, buildOptions);
+  }
+
   let saveError = built.storeError;
   if (!saveError) {
     try {
@@ -125,13 +176,13 @@ async function relay(values) {
   const out = values.stdout ? process.stderr : process.stdout;
   const c = paint(out);
   if (values.stdout) process.stdout.write(`${built.handover}\n`);
-  const target = values.to ? adapterByName(values.to) : null;
+  const doResume = returning && !saveError;
   // Launching points the agent at .copass/latest.md, so it needs a saved file.
-  const launchable = target && !saveError ? canLaunch(target, ctx) : false;
+  const launchable = target && !saveError ? doResume || canLaunch(target, ctx) : false;
   const clipboard = values.stdout || values['no-copy'] || launchable ? null : copyToClipboard(built.handover);
 
-  const { session } = picked;
-  const { meta } = session;
+  const { session } = built;
+  const { meta } = picked.session;
   const stop = describeStop(session);
   const contents = [
     `${session.prompts.length} request(s)`,
@@ -142,10 +193,13 @@ async function relay(values) {
   ].filter(Boolean);
   const lines = [
     '',
+    fallbackNote && `  ${c.yellow(fallbackNote)}`,
     `  ${c.green('✓')} ${c.bold('Hand-over ready')}`,
     `  From      ${c.cyan(picked.adapter.label)}${meta.title ? ` — "${oneLine(meta.title, 60)}"` : ''} ${c.dim(`(${meta.sessionId.slice(0, 8)}, ${ago(meta.lastActivity, now)})`)}`,
     stop && `  Stopped   ${c.yellow(stop)}`,
     `  Contents  ${contents.join(' · ')}`,
+    returning &&
+      `  Returning to ${c.cyan(targetLabel)} session ${String(ret.resume.id).slice(0, 8)} — ${ret.since ? `what ${sourceLabel} did after ${localTime(ret.since)}` : `the whole ${sourceLabel} session (${targetLabel} never received it)`}${ret.others?.length ? ` · +${ret.others.length} other session(s) listed in the hand-over` : ''}`,
     `  Size      ~${Math.round(built.handover.length / 4 / 100) / 10}k tokens${built.redactions ? ` · ${built.redactions} secret(s) redacted` : ''}`,
     saveError
       ? `  Saved     ${c.yellow(`not saved — ${saveError.message}`)}`
@@ -158,13 +212,21 @@ async function relay(values) {
   out.write(`${lines.join('\n')}\n`);
 
   if (launchable) {
-    out.write(`  Starting ${target.label}…${target.launchNote ? `\n  ${c.dim(target.launchNote)}` : ''}\n\n`);
-    const result = launchAgent(target, project.dir, ctx);
+    out.write(`  ${doResume ? 'Reopening' : 'Starting'} ${target.label}…${target.launchNote ? `\n  ${c.dim(target.launchNote)}` : ''}\n\n`);
+    const result = doResume
+      ? resumeAgent(target, ret.resume.id, project.dir, ctx, picked.session.meta)
+      : launchAgent(target, project.dir, ctx, picked.session.meta);
+    const partialNote = doResume
+      ? `This hand-over covers only the time ${targetLabel} was away; \`copass --to ${values.to}\` without --return gives the full one.`
+      : null;
     if ('error' in result) {
       const copied = copyToClipboard(built.handover);
-      out.write(`  ${c.red(`Could not start ${target.label}${result.bin ? ` (\`${result.bin}\`)` : ''}: ${result.error}.`)}${copied ? ' The hand-over is on the clipboard instead.' : ''}\n\n`);
+      out.write(`  ${c.red(`Could not start ${target.label}${result.bin ? ` (\`${result.bin}\`)` : ''}: ${result.error}.`)}${copied ? ' The hand-over is on the clipboard instead.' : ''}\n`);
+      if (partialNote) out.write(`  ${c.yellow(partialNote)}\n`);
+      out.write('\n');
       process.exitCode = 1;
     } else {
+      if (partialNote && result.status !== 0) out.write(`  ${c.yellow(partialNote)}\n\n`);
       process.exitCode = result.status;
     }
   } else if (!values.stdout && !target) {
@@ -226,6 +288,7 @@ async function main() {
       budget: { type: 'string' },
       dir: { type: 'string' },
       exclude: { type: 'string', multiple: true },
+      return: { type: 'boolean' },
       stdout: { type: 'boolean' },
       'no-copy': { type: 'boolean' },
       'include-self': { type: 'boolean' },

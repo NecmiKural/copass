@@ -91,7 +91,7 @@ function legacy(cwd) {
     event(t(d, 2), { type: 'exec_command_end', call_id: 'l1', exit_code: 0, stdout: 'cli.js', stderr: '', aggregated_output: 'cli.js' }),
     output(t(d, 2), 'l1', execOutput('Process exited with code 0', 'cli.js')),
     rec(t(d, 3), 'response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'l2', input: '*** Begin Patch\n*** Add File: lib/flag.js\n+x\n*** End Patch' }),
-    event(t(d, 3), { type: 'patch_apply_end', call_id: 'l2', success: true, stdout: '', stderr: '', changes: { [`${cwd}/lib/flag.js`]: { type: 'add', content: 'x' } } }),
+    event(t(d, 3), { type: 'patch_apply_end', call_id: 'l2', success: true, stdout: '', stderr: '', changes: { [join(cwd, 'lib', 'flag.js')]: { type: 'add', content: 'x' } } }),
     assistant(t(d, 4), 'Added the flag.'),
     event(t(d, 4), { type: 'agent_message', message: 'Added the flag.' }),
     event(t(d, 4), { type: 'task_complete', turn_id: 'l', last_agent_message: 'Added the flag.' }),
@@ -220,7 +220,7 @@ test('loads a legacy (and zstd-compressed) session: user_message prompts, end ev
 
   assert.deepEqual(s.prompts.map((p) => p.text), ['Add a --verbose flag']);
   assert.equal(s.compaction.summary, 'The user wants a verbose flag.');
-  assert.deepEqual(s.files.map((f) => f.path), [`${projectDir}/sub/lib/flag.js`]);
+  assert.deepEqual(s.files.map((f) => f.path), [join(projectDir, 'sub', 'lib', 'flag.js')]);
   assert.deepEqual(s.commands.map((c) => [c.target, c.ok, c.exit]), [['ls lib', true, 0]]);
   assert.equal(events.filter((e) => e.kind === 'reply').length, 1, 'agent_message duplicates are ignored');
   assert.equal(s.latest.answered, true);

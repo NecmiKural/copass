@@ -23,10 +23,11 @@ const STRAY = 'bbbbbbbb-2222-4333-8444-555555555555';
 
 const t = (m) => Date.UTC(2026, 9, 25, 9, m);
 const uri = (p) => pathToFileURL(p).href;
-const ref = (p) => ({ $mid: 1, fsPath: p, external: uri(p), path: p, scheme: 'file' });
+const serializedPath = (p) => decodeURIComponent(pathToFileURL(p).pathname);
+const ref = (p) => ({ $mid: 1, fsPath: p, external: uri(p), path: serializedPath(p), scheme: 'file' });
 const md = (value) => ({ value, supportHtml: false, supportThemeIcons: false });
 const tool = (toolId, extra = {}) => ({ kind: 'toolInvocationSerialized', toolId, toolCallId: `${toolId}-${Math.random()}`, isComplete: true, isConfirmed: { type: 1 }, ...extra });
-const linked = (verb, p) => ({ value: `${verb} [](${uri(p)})`, uris: { [uri(p)]: { $mid: 1, path: p, scheme: 'file' } } });
+const linked = (verb, p) => ({ value: `${verb} [](${uri(p)})`, uris: { [uri(p)]: { $mid: 1, path: serializedPath(p), scheme: 'file' } } });
 
 /** A request as VS Code serializes it. */
 function request(id, minute, text, extra = {}) {
@@ -56,7 +57,7 @@ function mainLog(dir) {
       { kind: 'mcpServersStarting' },
       { kind: 'thinking', value: 'private chain of thought' },
       md('Looking at '),
-      { kind: 'inlineReference', inlineReference: { $mid: 1, path: parser, scheme: 'file' } },
+      { kind: 'inlineReference', inlineReference: { $mid: 1, path: serializedPath(parser), scheme: 'file' } },
       md(' first.'),
       { kind: 'thinking', value: ['more', 'thinking'] },
       md('Then the lexer.'),
@@ -145,7 +146,7 @@ function fixture() {
   ws('c3', { 'workspace.json': { folder: uri(`${projectDir}-backup`) }, [`chatSessions/${OTHER}.jsonl`]: session(OTHER, [request('o1', 1, 'elsewhere')]) });
   ws('d4', { 'workspace.json': { workspace: uri(codeWorkspace) }, [`chatSessions/${MULTI}.jsonl`]: session(MULTI, [request('m1', 1, 'multi-root')]) });
   writeTree(dirname(codeWorkspace), {
-    'all.code-workspace': `{\n  // JSONC, as VS Code writes it\n  "folders": [\n    { "path": "${relative(dirname(codeWorkspace), projectDir)}" }, /* main */\n    { "uri": "${uri(`${projectDir}-backup`)}" },\n  ],\n}\n`,
+    'all.code-workspace': `{\n  // JSONC, as VS Code writes it\n  "folders": [\n    { "path": ${JSON.stringify(relative(dirname(codeWorkspace), projectDir))} }, /* main */\n    { "uri": "${uri(`${projectDir}-backup`)}" },\n  ],\n}\n`,
   });
   writeTree(join(user, 'globalStorage', 'emptyWindowChatSessions'), {
     [`${WINDOWLESS}.jsonl`]: session(WINDOWLESS, [request('w1', 1, 'from the Agents window')], { workingDirectory: uri(projectDir) }),

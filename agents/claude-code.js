@@ -385,3 +385,13 @@ export async function loadSession(candidate, ctx) {
 export function launch(prompt) {
   return ['claude', [prompt]];
 }
+
+/**
+ * Reopen a session interactively with a first prompt.
+ * Evidence: `claude --help` (2.1.311) prints `Usage: claude [options] [command] [prompt]`
+ * and `-r, --resume [value]`; the value is optional, so the id must follow --resume
+ * directly and the prompt comes last.
+ */
+export function resumeLaunch(id, prompt) {
+  return ['claude', ['--resume', id, prompt]];
+}

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 
 import { assemble } from '../lib/assemble.js';
 import { redact } from '../lib/redact.js';
-import { renderHandover } from '../lib/render.js';
+import { localTime, renderHandover } from '../lib/render.js';
+import { renderTranscript } from '../lib/transcript.js';
 import { clip, extractConstraints, isCorrection, isNudge } from '../lib/text.js';
 
 const T = Date.UTC(2026, 9, 25, 10, 0);
@@ -228,4 +229,204 @@ test('render: the active plan item survives a long plan', () => {
   const s = assemble(meta, [{ kind: 'prompt', text: 'go', ts: at(0) }, { kind: 'plan', items, ts: at(1) }]);
   const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', budget: 4000 });
   assert.ok(doc.includes('step 40') && doc.includes('CURRENT FOCUS'));
+});
+
+test('render: the transcript pointer names the heading of the oldest shown exchange', () => {
+  const s = assemble(meta, sampleEvents());
+  const doc = renderHandover(s, null, { label: 'Claude Code', projectDir: '/p', transcriptPath: '.copass/t.md', nonce: 'n0' });
+  const heading = `## [${localTime(at(5))}] User`;
+  assert.ok(doc.includes(`The recent conversation above starts at the heading \`${heading}\` in it.`));
+  assert.ok(doc.includes('reading backwards from there costs less than reading the transcript from the top'));
+  assert.ok(renderTranscript(s, 'Claude Code').includes(heading), 'transcript contains the exact heading line');
+  assert.ok(!doc.includes(`## [${localTime(at(0))}] User`), 'the at(0) heading is not named');
+});
+
+test('render: the transcript anchor follows budget trimming of recent conversation', () => {
+  const events = [];
+  for (let i = 0; i < 4; i++) {
+    events.push({ kind: 'prompt', text: `turn ${i}`, ts: at(i * 10) });
+    events.push({ kind: 'reply', text: `${'x'.repeat(800)} reply ${i}`, final: true, ts: at(i * 10 + 1) });
+  }
+  const s = assemble(meta, events);
+  const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', transcriptPath: '.copass/t.md', budget: 1000, nonce: 'n0' });
+  assert.ok(doc.includes('earlier item(s) omitted'), 'older conversation blocks were dropped');
+  assert.ok(doc.includes(`The recent conversation above starts at the heading \`## [${localTime(at(30))}] User\` in it.`));
+  assert.ok(!doc.includes(`## [${localTime(at(20))}] User`));
+});
+
+test('render: a shared-minute prompt is named by its ordinal heading', () => {
+  const events = [
+    { kind: 'prompt', text: 'first', ts: at(0) },
+    { kind: 'reply', text: 'first reply', final: true, ts: at(0) },
+    { kind: 'compaction', summary: 'earlier', trigger: 'auto', ts: at(0) },
+    { kind: 'prompt', text: 'second', ts: at(0) },
+    { kind: 'reply', text: 'second reply', final: true, ts: at(0) },
+  ];
+  const s = assemble(meta, events);
+  const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', transcriptPath: '.copass/t.md', nonce: 'n0' });
+  const heading = `## [${localTime(at(0))}] User`;
+  assert.ok(doc.includes(`The recent conversation above starts at the 2nd heading \`${heading}\` in it.`));
+});
+
+test('render: no transcript anchor when the shown conversation starts at event 0', () => {
+  const s = assemble(meta, [
+    { kind: 'prompt', text: 'only turn', ts: at(0) },
+    { kind: 'reply', text: 'done', final: true, ts: at(1) },
+  ]);
+  const doc = renderHandover(s, null, { label: 'X', projectDir: '/p', transcriptPath: '.copass/t.md', nonce: 'n0' });
+  assert.ok(doc.includes('Search it (grep)'));
+  assert.ok(!doc.includes('The recent conversation above starts at'));
+  assert.ok(!doc.includes('reading backwards from there'));
+});
+
+test('render: the plan is labelled as a snapshot to verify, not a live plan', () => {
+  const s = assemble(meta, sampleEvents());
+  const doc = renderHandover(s, null, { label: 'Claude Code', projectDir: '/p', nonce: 'n0' });
+  assert.ok(doc.includes("Claude Code's todo list as it stood when it stopped"));
+  assert.ok(doc.includes('snapshot, not a live plan'));
+  assert.ok(doc.includes('Check it against the repository'));
+  assert.ok(doc.includes('[x] done, [>] in progress, [ ] pending, [!] blocked'));
+  assert.ok(doc.includes('updated="'));
+  assert.ok(doc.includes('CURRENT FOCUS'));
+  assert.ok(!doc.includes("The agent's own plan/todo list"));
+});
+
+test('render: a file on another drive is listed as outside the project', { skip: process.platform !== 'win32' && 'drive letters exist only on Windows' }, () => {
+  const s = assemble(meta, [
+    { kind: 'prompt', text: 'edit it', ts: at(0) },
+    { kind: 'tool', tool: 'Edit', action: 'edit', target: 'D:\\other\\a.js', ok: true, ts: at(1) },
+  ]);
+  const doc = renderHandover(s, null, { label: 'X', projectDir: 'C:\\proj', nonce: 'n0' });
+  assert.ok(doc.includes('Outside the project:'));
+  assert.ok(doc.includes('- D:\\other\\a.js'));
+});
+
+test('assemble with since: window-only facts, straddling turn kept whole, plan and events stay whole', () => {
+  const ev = [
+    { kind: 'prompt', text: 'old task', ts: at(0) },
+    { kind: 'reply', text: 'old reply', ts: at(1) },
+    { kind: 'tool', tool: 'Bash', action: 'command', target: 'npm test', ok: true, ts: at(2) },
+    { kind: 'tool', tool: 'Edit', action: 'edit', target: 'old.ts', ok: true, ts: at(3) },
+    { kind: 'tool', tool: 'Bash', action: 'command', target: 'node --test', ok: false, exit: 1, error: 'old failure', ts: at(4) },
+    { kind: 'compaction', summary: 'old compaction', trigger: 'auto', ts: at(5) },
+    { kind: 'prompt', text: 'hayır, önceki istek', ts: at(6) },
+    { kind: 'reply', text: 'old reply 2', ts: at(7) },
+    { kind: 'plan', items: [{ text: 'old plan item', status: 'active' }], ts: at(8) },
+    { kind: 'prompt', text: 'start new thing', ts: at(10) },
+    { kind: 'reply', text: 'working on new thing', ts: at(11) },
+    { kind: 'tool', tool: 'Edit', action: 'edit', target: 'new.ts', ok: true, ts: at(12) },
+    { kind: 'tool', tool: 'Bash', action: 'command', target: 'node --test', ok: false, exit: 1, error: 'new failure', ts: at(13) },
+    { kind: 'prompt', text: 'hayır, yeni istek', ts: at(14) },
+    { kind: 'reply', text: 'fixed it', ts: at(15) },
+    { kind: 'compaction', summary: 'new compaction', trigger: 'auto', ts: at(16) },
+    { kind: 'prompt', text: 'latest new task', ts: at(17) },
+    { kind: 'prompt', text: 'queued new', source: 'queued', ts: at(18) },
+    { kind: 'prompt', text: 'draft new', source: 'draft', ts: at(19) },
+    { kind: 'stop', reason: 'quota', ts: at(20) },
+  ];
+  const since = at(11);
+  const full = assemble(meta, ev);
+  const w = assemble(meta, ev, { since });
+
+  assert.equal(w.since, since);
+  assert.equal(full.since, null);
+  assert.deepEqual(w.prompts.map((p) => p.text), ['start new thing', 'hayır, yeni istek', 'latest new task']);
+  assert.equal(w.first.text, 'start new thing');
+  assert.equal(w.latest.prompt.text, 'latest new task');
+  assert.equal(w.latest.started, false);
+  assert.equal(w.latest.answered, false);
+  assert.deepEqual(w.latest.queued.map((q) => q.text), ['queued new']);
+  assert.equal(w.latest.draft.text, 'draft new');
+  assert.deepEqual(w.files.map((f) => f.path), ['new.ts']);
+  assert.deepEqual(w.commands.map((c) => c.target), ['node --test']);
+  assert.equal(w.failures.length, 1);
+  assert.equal(w.failures[0].error, 'new failure');
+  assert.equal(w.testCommand.target, 'node --test');
+  assert.equal(w.compaction.summary, 'new compaction');
+  assert.equal(w.cut, 15);
+  assert.equal(w.corrections.length, 1);
+  assert.equal(w.corrections[0].text, 'hayır, yeni istek');
+  assert.equal(w.stop.reason, 'quota');
+
+  // The first event after since (index 11) belongs to the turn starting at index 9,
+  // whose prompt (ts at(10)) is before since: the turn is kept whole.
+  assert.equal(w.turns[0].start, 9);
+  assert.equal(w.turns[0].prompt.text, 'start new thing');
+  assert.equal(w.events.length, ev.length);
+  assert.equal(w.plan.items[0].text, 'old plan item', 'plan is the latest snapshot of the whole session');
+
+  const empty = assemble(meta, ev, { since: at(100) });
+  assert.equal(empty.since, at(100));
+  assert.equal(empty.prompts.length, 0);
+  assert.equal(empty.first, null);
+  assert.equal(empty.latest.prompt, null);
+  assert.equal(empty.latest.queued.length, 0);
+  assert.equal(empty.latest.draft, null);
+  assert.equal(empty.turns.length, 0);
+  assert.equal(empty.files.length, 0);
+  assert.equal(empty.commands.length, 0);
+  assert.equal(empty.failures.length, 0);
+  assert.equal(empty.testCommand, null);
+  assert.equal(empty.compaction, null);
+  assert.equal(empty.cut, -1);
+  assert.equal(empty.stop, null);
+  assert.equal(empty.corrections.length, 0);
+  assert.equal(empty.events.length, ev.length);
+  assert.equal(empty.plan.items[0].text, 'old plan item');
+
+  const plain = assemble(meta, ev);
+  assert.deepEqual(plain, assemble(meta, ev, {}));
+  assert.equal(plain.since, null);
+  assert.deepEqual(full, plain);
+});
+
+test('render with resume: names target session, labels time away, lists other sessions safely', () => {
+  const events = [
+    { kind: 'prompt', text: 'OLD REQUEST BEFORE CUT', ts: at(0) },
+    { kind: 'reply', text: 'old reply', ts: at(1) },
+    { kind: 'prompt', text: 'first after cut', ts: at(10) },
+    { kind: 'reply', text: 'reply after cut', ts: at(11) },
+    { kind: 'tool', tool: 'Edit', action: 'edit', target: 'src/new.ts', ok: true, ts: at(12) },
+    { kind: 'prompt', text: 'middle request', ts: at(13) },
+    { kind: 'reply', text: 'middle reply', ts: at(14) },
+    { kind: 'prompt', text: 'latest after cut', ts: at(15) },
+    { kind: 'reply', text: 'done', final: true, ts: at(16) },
+    { kind: 'tool', tool: 'Bash', action: 'command', target: 'node --test', ok: true, ts: at(17) },
+  ];
+  const sourceMeta = { ...meta, agent: 'codex', sessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', model: 'gpt-5', startedAt: at(0), lastActivity: at(17) };
+  const since = at(9);
+  const session = assemble(sourceMeta, events, { since });
+  const safeId = '11111111-1111-4111-8111-111111111111';
+  const resume = {
+    label: 'Claude Code',
+    sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    since,
+    others: [
+      { label: 'Codex', id: safeId, lastActivity: at(8) },
+      { label: 'Codex', id: 'bad id --no-exit', lastActivity: at(7) },
+    ],
+  };
+  const git = { top: '/p', branch: 'main', head: 'abc', upstream: '', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [], diffStat: '', diff: '', excluded: [], commits: ['abc1234 work (1 minute ago)'] };
+  const doc = renderHandover(session, git, { label: 'Codex', projectDir: '/p', transcriptPath: '.copass/t.md', budget: 4000, now: at(20), nonce: 'n0', resume });
+
+  assert.ok(doc.includes(`You are Claude Code, back in your own session ${resume.sessionId}.`));
+  assert.ok(doc.includes(`While you were away the user worked with Codex (gpt-5); this hand-over covers only that time, after ${localTime(since)}.`));
+  assert.ok(doc.includes('Where your own earlier messages disagree with this hand-over or the repository, the newer state wins.'));
+  assert.ok(doc.includes("The user's first request to Codex while you were away, verbatim:"));
+  assert.ok(doc.includes('Every other request the user made to Codex while you were away, oldest first (verbatim, long ones clipped):'));
+  assert.ok(doc.includes("The user's most recent request to Codex ["));
+  assert.ok(doc.includes('Other sessions from the time you were away, not included here (newest first):'));
+  assert.ok(doc.includes(`  - Codex ${safeId} — last active ${localTime(at(8))}: \`copass --session ${safeId} --stdout\``));
+  assert.ok(doc.includes('bad id --no-exit'));
+  assert.ok(!doc.includes('copass --session bad id --no-exit'));
+  assert.ok(doc.includes(`resumes="${resume.sessionId}"`));
+  const openTag = doc.match(/^<handover-[^>]*>/)?.[0] ?? '';
+  assert.ok(openTag.includes(`resumes="${resume.sessionId}"`));
+  assert.ok(!doc.includes('OLD REQUEST BEFORE CUT'));
+  assert.ok(doc.includes(`Commits since ${localTime(since)} (newest first):`));
+
+  const plain = renderHandover(session, git, { label: 'Codex', projectDir: '/p', transcriptPath: '.copass/t.md', budget: 4000, now: at(20), nonce: 'n0' });
+  assert.ok(!plain.includes('resumes='));
+  assert.ok(plain.includes("The user's first request in this session, verbatim:"));
+  assert.ok(!plain.includes('while you were away'));
 });

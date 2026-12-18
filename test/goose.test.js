@@ -18,6 +18,9 @@ const ELSEWHERE = '20261025_6';
 const ARCHIVED = '20261025_7';
 const NAMED = '20261025_8';
 const LEGACY = '20240101_120000';
+const SESSIONS_DIR = process.platform === 'win32'
+  ? join('AppData', 'Roaming', 'Block', 'goose', 'data', 'sessions')
+  : join('.local', 'share', 'goose', 'sessions');
 
 // crates/goose/src/session/session_manager.rs, create_schema() at schema v17
 const SCHEMA = `
@@ -146,7 +149,7 @@ async function setup() {
   const home = tempDir('copass-home-');
   const projectDir = join(tempDir('copass-proj-'), 'my app');
   writeTree(projectDir, { 'README.md': 'x' });
-  const dbPath = join(home, '.local/share/goose/sessions/sessions.db');
+  const dbPath = join(home, SESSIONS_DIR, 'sessions.db');
   const db = await createDatabase(dbPath);
   fixture(db, projectDir);
   db.close();
@@ -204,15 +207,15 @@ test('loads prompts, replies, tools, plan, compaction, interrupt and stop from t
 
   const tools = events.filter((e) => e.kind === 'tool');
   assert.deepEqual(tools.map((t) => [t.action, t.target]), [
-    ['edit', `${projectDir}/src/parser.js`],
+    ['edit', join(projectDir, 'src', 'parser.js')],
     ['command', 'npm test'],
-    ['search', `${projectDir}/src`],
-    ['read', `${projectDir}/README.md`],
+    ['search', join(projectDir, 'src')],
+    ['read', join(projectDir, 'README.md')],
     ['other', undefined],
     ['command', 'sleep 100'],
-    ['edit', `${projectDir}/lexer.js`],
+    ['edit', join(projectDir, 'lexer.js')],
   ]);
-  assert.deepEqual(s.files.map((f) => f.path), [`${projectDir}/lexer.js`, `${projectDir}/src/parser.js`]);
+  assert.deepEqual(s.files.map((f) => f.path), [join(projectDir, 'lexer.js'), join(projectDir, 'src', 'parser.js')]);
   assert.equal(s.failures[0].error, '1 test failed: parser.spec.js');
   assert.equal(tools[1].exit, 1);
   assert.equal(tools[0].ok, true);
@@ -258,7 +261,7 @@ test('reads legacy .jsonl sessions the database does not hold, and none it does'
   const home = tempDir('copass-home-');
   const projectDir = join(tempDir('copass-proj-'), 'legacy');
   writeTree(projectDir, { 'README.md': 'x' });
-  const dir = '.local/share/goose/sessions';
+  const dir = SESSIONS_DIR;
   const meta = { description: 'Legacy   parser fix', working_dir: projectDir, id: LEGACY, created_at: '2024-01-01T12:00:00Z', updated_at: '2024-01-01T12:05:00Z', extension_data: {}, message_count: 2 };
   writeTree(home, {
     [`${dir}/${LEGACY}.jsonl`]: [

@@ -126,7 +126,7 @@ test('loads prompts, replies, tools with outcomes, plan, compaction, interrupt a
   assert.match(s.stop.message, /usage limit/);
   assert.equal(s.compaction.summary, 'Primary request: fix the parser.');
   assert.equal(s.compaction.trigger, 'manual');
-  assert.deepEqual(s.files.map((f) => f.path).sort(), [`${meta.cwd}/lib/a.js`, `${meta.cwd}/parser.js`, '/abs/new.js'].sort());
+  assert.deepEqual(s.files.map((f) => f.path).sort(), [join(meta.cwd, 'lib', 'a.js'), `${meta.cwd}/parser.js`, '/abs/new.js'].sort());
   assert.equal(s.failures.length, 1);
   assert.equal(s.failures[0].target, 'npm test');
   assert.equal(s.failures[0].exit, 1);
