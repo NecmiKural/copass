@@ -50,6 +50,7 @@ import * as cursor from './cursor.js';
 import * as factory from './factory.js';
 import * as geminiCli from './gemini-cli.js';
 import * as goose from './goose.js';
+import * as hermes from './hermes.js';
 import * as kimi from './kimi.js';
 import * as onerig from './onerig.js';
 import * as opencode from './opencode.js';
@@ -95,6 +96,7 @@ export const ADAPTERS = [
   kimi,
   aider,
   pi,
+  hermes,
   onerig,
 ];
 
