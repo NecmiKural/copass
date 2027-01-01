@@ -75,7 +75,14 @@ npm link            # puts `copass` on your PATH
 copass                      # hand over the most recent session in this project (clipboard + .copass/latest.md)
 copass --to claude-code     # start the next agent here with the hand-over
 copass --return --to codex   # back to your own Codex session with only what it missed
+copass --recall "postgres"  # attach recalled context from earlier sessions
 copass list                 # every session copass can see for this project, newest first
+copass recall "postgres"    # search past sessions across agents (SQLite FTS5, zero dependencies)
+copass get <session> --from 0 --to 20
+copass scan "literal" <session>
+copass sketch <session>
+copass export ./out --format atif   # ATIF v1.7, funes JSONL v1, or Markdown
+copass mcp --print-config   # print Claude Code, Codex and JSON MCP setup
 copass --from codex         # only consider Codex sessions
 copass --session 3f2a       # a specific session (id prefix from `copass list`)
 copass --goal "now write the tests"   # tell the next agent what to do instead of "continue"
@@ -86,13 +93,42 @@ With the skill installed, open the next agent in the project and say **"continue
 
 Hand-overs are written to `.copass/` in the project. The folder gets its own `.gitignore`, so conversation text and diffs are never committed. The newest ten hand-overs are kept.
 
+### Cross-session memory
+
+copass also builds an incremental, local SQLite FTS5 index (`~/.copass/memory.sqlite`, overridable with `COPASS_HOME`) on demand with zero hooks, zero background daemons, and zero model downloads. Secrets are redacted before anything is written to the index. Turkish and English characters are folded during search (`calisiyor` matches `çalışıyor`, `sifre` matches `şifre`) while stored text stays verbatim.
+
+| Command | Purpose |
+| --- | --- |
+| `copass recall <query>` | Ranked search across sessions with exchange framing (opening prompt, closing reply, next user reply) and balanced channel pooling so noisy tool output cannot crowd out decisions |
+| `copass get <session>` | Read verbatim turns in a range (`--from <seq> --to <seq>`), capped at 40k chars on a turn boundary |
+| `copass scan <needle> <session>` | Exhaustive literal search (never regex) across prompts, replies, and tool calls/errors |
+| `copass sketch <session>` | Query-less digest: opening, constraints, corrections, TF-IDF distinctive turns, and closing (near-duplicates suppressed) |
+| `copass sessions` | List sessions, or filter indexed sessions with `--all`, `--since`, `--until`, `--limit`, `--offset` |
+| `copass status` | Index path, size, session/turn/chunk counts, per-agent totals, and stale session count |
+| `copass index` | Pre-warm or refresh the index for the current project |
+
+Add `--channel reply` to `recall` to focus on assistant answers, `--all` to search across all indexed projects, `--oneline` for compact hits, or `--json` for machine-readable output.
+
+### Portable export
+
+`copass export <out-dir>` exports sessions (redacted by default; `--no-redact` opts out) using Windows-safe filenames:
+
+- `--format atif` (default): Harbor **ATIF v1.7** trajectory JSON (`<agent>--<session>.json`) with paired tool calls and observations.
+- `--format funes`: **funes JSONL v1** turns (`<agent>--<session>.funes.jsonl`), ready to feed into `funes index` from any of copass's 17 agents.
+- `--format md`: redacted Markdown transcripts (`<agent>--<session>.md`).
+
+### Read-only MCP server
+
+`copass mcp` runs a zero-dependency newline-delimited JSON-RPC 2.0 stdio MCP server exposing 7 read-only tools (`readOnlyHint: true`, strict unknown-argument rejection): `handover` (never creates `.copass/`), `recall`, `get`, `scan`, `sketch`, `sessions`, and `status`. Run `copass mcp --print-config` for ready-to-paste Claude Code, Codex, and JSON client setup.
+
 ### Options
 
 | Option | Meaning |
 | --- | --- |
 | `--to <agent>` | Start that agent in the project with a short prompt that points at `.copass/latest.md` |
 | `--return` | With `--to`: reopen that agent's latest session here and hand over only what it missed |
-| `--from <agent>` | Only look at this agent's sessions |
+| `--recall "<query>"` | With `relay`: attach recalled context from earlier sessions in a `<recalled_memory>` section |
+| `--from <agent>` | Only look at this agent's sessions (on `get`/`scan`/`sketch`, `--from <n>` is the first turn seq) |
 | `--session <id>` | Use a specific session (prefix match) |
 | `--goal "<text>"` | The next agent's task (default: continue the last request) |
 | `--budget <tokens>` | Approximate size of the hand-over (default 12000) |
@@ -102,10 +138,16 @@ Hand-overs are written to `.copass/` in the project. The folder gets its own `.g
 | `--include-self` | Allow handing over the session copass itself runs inside |
 | `--no-redact` | Keep secrets (not recommended) |
 | `--dir <path>` | Project directory (default: current directory) |
+| `--k <n>`, `--channel <name>`, `--oneline`, `--all`, `--no-sync` | Recall filters and output shape |
+| `--since <YYYY-MM-DD>`, `--until <YYYY-MM-DD>`, `--limit <n>`, `--offset <n>` | Date and pagination filters |
+| `--units <n>`, `--context <n>`, `--max-chars <n>`, `-i` / `--ignore-case` | `get`, `scan`, and `sketch` controls |
+| `--format atif\|funes\|md`, `--print-config`, `--json` | Export format, MCP config output, and JSON mode |
 
 `COPASS_DEBUG=1` prints what each adapter found and why sessions were skipped.
 
 ## Supported agents
+
+17 adapters are built in (no hooks or plugins required):
 
 | Agent | Name for `--from` / `--to` | Where copass reads | Verified on real logs | `--to` starts it with |
 | --- | --- | --- | --- | --- |
@@ -124,6 +166,7 @@ Hand-overs are written to `.copass/` in the project. The folder gets its own `.g
 | Kimi CLI | `kimi` | `~/.kimi-code/sessions/`, legacy `~/.kimi/sessions/` | from source | none (paste instead) |
 | Aider | `aider` | `.aider.chat.history.md` in the repo | from source | `aider --read .copass/latest.md` |
 | pi | `pi` | `~/.pi/agent/sessions/` | from source | `pi "<prompt>"` |
+| Hermes Agent | `hermes` | `$HERMES_HOME` or `~/.hermes/state.db` | from source | none (paste instead) |
 | onerig (orchestrator runs) | `onerig` | `.onerig/runs/<run id>/` in the repository | ✓ | none (continue with `onerig resume`) |
 
 An onerig run is listed while it is unfinished; from the run's worktree, `copass --from onerig --to codex` hands its current task to another agent. Only the goal is treated as the user's words; the task onerig's planner wrote is passed on as agent output. A task the user typed in onerig itself (an `@lane` message, marked `from_owner` in `plan.json`) is labelled as the user's words.
@@ -138,6 +181,9 @@ An onerig run is listed while it is unfinished; from the run's worktree, `copass
 agent logs ──► adapter (agents/*.js) ──► normalized events ──► assemble (lib/assemble.js) ──► hand-over (lib/render.js)
                  read-only, per format      prompt · reply · tool        turns, compaction cut,          + git state, redaction,
                                             compaction · plan · stop      unanswered prompt, artifacts    transcript, delivery
+                                                                                │
+                                                                                ├──► memory (lib/memory.js, SQLite FTS5) ──► recall / get / scan / sketch / mcp
+                                                                                └──► export (lib/export.js) ──► ATIF v1.7 / funes JSONL / Markdown
 ```
 
 Adapters only translate one agent's storage into a common event stream; every rule about what goes into a hand-over lives in one place, so all agents behave the same. Adapters use the agents' own indexes where they exist (Codex and Antigravity keep SQLite indexes, read through Node's built-in `node:sqlite`), rank sessions by the time of the last real message rather than file timestamps, skip empty, background and sub-agent sessions, and leave out the session copass itself runs inside.
@@ -148,11 +194,12 @@ Adapters only translate one agent's storage into a common event stream; every ru
 | --- | --- |
 | Move Claude Code chats into Codex in bulk | Codex's built-in `/import` (native threads, also migrates settings) |
 | Stay inside VS Code | VS Code's session target hand-off between harnesses |
-| Want your whole history searchable as long-term memory | a memory tool such as claude-mem, deja-vu or cass |
+| Want local neural embeddings, cross-encoder reranking, and Hugging Face Hub sync | [huggingface/funes](https://github.com/huggingface/funes) (copass can export directly to funes JSONL v1) |
+| Want LLM-distilled long-term memory with proactive injection | a memory tool such as claude-mem or mem0 |
 | Want the next agent to resume a native copy of the old session | a format converter such as txcript or casr |
-| Need to continue **now**, in **any** agent, with your rules, the unfinished request and the real repository state | copass |
+| Need zero-dependency hand-over across 17 agents (with git state, rules, redaction, `--return`), FTS5 recall, ATIF/funes export, and read-only MCP | copass |
 
-copass can complement all of these: its hand-over points to the native resume command when one exists.
+copass complements all of these: its hand-over points to native resume commands when they exist, and `copass export --format funes` feeds any of copass's 17 agents into funes.
 
 ## Development
 

@@ -26,6 +26,7 @@ import {
   cmdStatus,
 } from './lib/cli-memory.js';
 import { mcpConfigSnippet, runMcpServer } from './lib/mcp.js';
+import { recall as recallMemory } from './lib/memory.js';
 import { canLaunch, canResume, copyToClipboard, launchAgent, resumeAgent, writeHandover } from './lib/output.js';
 import { resolveProject } from './lib/project.js';
 import { redact } from './lib/redact.js';
@@ -86,6 +87,7 @@ Relay options:
   --from <agent>      Only consider this agent's sessions
   --session <id>      A specific session (id prefix from \`copass list\`)
   --goal "<text>"     What the next agent should do (default: continue the last request)
+  --recall "<query>"  Attach relevant passages from earlier sessions as recalled_memory
   --budget <tokens>   Approximate hand-over size (default 12000)
   --stdout            Print the hand-over instead of copying it (for skills and pipes)
   --no-copy           Leave the clipboard alone
@@ -191,7 +193,10 @@ async function relay(values) {
     }
   }
 
-  const buildOptions = { budget, goal: values.goal, redact: scrub, now };
+  const recalled = values.recall
+    ? await recallForHandover(values.recall, project, picked, ctx)
+    : undefined;
+  const buildOptions = { budget, goal: values.goal, redact: scrub, now, recalled };
   let returning = Boolean(values.return && ret && !fallback);
   const resumeInfo = returning ? { label: targetLabel, sessionId: ret.resume.id, since: ret.since, others: ret.others } : null;
   let built;
@@ -331,6 +336,15 @@ function mcp(values) {
 
 // ─── memory commands ─────────────────────────────────────────────────────────
 
+async function recallForHandover(query, project, picked, ctx) {
+  const excludeSession = {
+    agent: picked.session.meta.agent,
+    sessionId: picked.session.meta.sessionId,
+  };
+  const found = await recallMemory(query, project, { k: 5, sync: true, excludeSession }, ctx);
+  return { query, hits: found.hits, text: found.text };
+}
+
 const MEMORY_COMMANDS = {
   recall: cmdRecall,
   get: cmdGet,
@@ -361,6 +375,7 @@ async function main() {
       to: { type: 'string' },
       session: { type: 'string' },
       goal: { type: 'string' },
+      recall: { type: 'string' },
       budget: { type: 'string' },
       dir: { type: 'string' },
       exclude: { type: 'string', multiple: true },
