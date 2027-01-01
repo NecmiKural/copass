@@ -25,6 +25,7 @@ import {
   cmdSketch,
   cmdStatus,
 } from './lib/cli-memory.js';
+import { mcpConfigSnippet, runMcpServer } from './lib/mcp.js';
 import { canLaunch, canResume, copyToClipboard, launchAgent, resumeAgent, writeHandover } from './lib/output.js';
 import { resolveProject } from './lib/project.js';
 import { redact } from './lib/redact.js';
@@ -69,6 +70,8 @@ Usage:
   copass list [options]           Show the sessions copass can hand over
   copass sessions [options]       Show sessions, or list indexed sessions with --all/--since/--until
   copass install-skill            Let agents pull hand-overs themselves ("continue where I left off")
+  copass mcp [--dir <path>] [--print-config]
+                                  Run a read-only stdio MCP server for agents, or print setup instructions
   copass recall <query...>        Search indexed memory across agent sessions
   copass get <session>            Read verbatim turns of one indexed session
   copass scan <needle> <session>  Search literal text in one indexed session
@@ -111,6 +114,7 @@ Memory and export options:
   --ignore-case, -i   Case-insensitive literal scan
   --no-sync           Read memory without syncing the project first
   --json              Print machine-readable JSON
+  --print-config      With mcp: print Claude Code, Codex and JSON MCP setup for this command
   --dir <path>        Project directory (default: current directory)
   --no-redact         Keep secrets in output and exports (not recommended)
 
@@ -314,6 +318,17 @@ function skill() {
   process.stdout.write(`\n  Installed the copass skill for your agents:\n${written.map((f) => `   ${f}`).join('\n')}\n\n  In the next agent, just say "continue where I left off".\n\n`);
 }
 
+// ─── mcp ─────────────────────────────────────────────────────────────────────
+
+function mcp(values) {
+  if (values['print-config']) {
+    const command = resolveSkillCommand({ argv1: process.argv[1], root: ROOT, pkgName: PKG.name, env: process.env });
+    process.stdout.write(`${mcpConfigSnippet(command)}\n`);
+    return;
+  }
+  return runMcpServer({ dir: values.dir, version: VERSION });
+}
+
 // ─── memory commands ─────────────────────────────────────────────────────────
 
 const MEMORY_COMMANDS = {
@@ -369,6 +384,7 @@ async function main() {
       'include-self': { type: 'boolean' },
       'no-redact': { type: 'boolean' },
       json: { type: 'boolean' },
+      'print-config': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
     },
@@ -380,6 +396,7 @@ async function main() {
   if (command === 'relay') return relay(values);
   if (command === 'list') return list(values);
   if (command === 'install-skill') return skill();
+  if (command === 'mcp') return mcp(values);
   return memoryCommand(command, values, positionals);
 }
 
