@@ -15,6 +15,16 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { ADAPTERS, AGENT_NAMES, adapterByName } from './agents/index.js';
+import {
+  cmdExport,
+  cmdGet,
+  cmdIndex,
+  cmdRecall,
+  cmdScan,
+  cmdSessions,
+  cmdSketch,
+  cmdStatus,
+} from './lib/cli-memory.js';
 import { canLaunch, canResume, copyToClipboard, launchAgent, resumeAgent, writeHandover } from './lib/output.js';
 import { resolveProject } from './lib/project.js';
 import { redact } from './lib/redact.js';
@@ -52,12 +62,20 @@ function checkAgent(name, flag) {
 }
 
 const HELP = `
-copass ${VERSION} — continue an unfinished coding session in another AI agent
+copass ${VERSION} - continue an unfinished coding session in another AI agent
 
 Usage:
-  copass [relay] [options]   Build a hand-over from the latest session in this project
-  copass list [options]      Show the sessions copass can hand over
-  copass install-skill       Let agents pull hand-overs themselves ("continue where I left off")
+  copass [relay] [options]        Build a hand-over from the latest session in this project
+  copass list [options]           Show the sessions copass can hand over
+  copass sessions [options]       Show sessions, or list indexed sessions with --all/--since/--until
+  copass install-skill            Let agents pull hand-overs themselves ("continue where I left off")
+  copass recall <query...>        Search indexed memory across agent sessions
+  copass get <session>            Read verbatim turns of one indexed session
+  copass scan <needle> <session>  Search literal text in one indexed session
+  copass sketch <session>         Sketch the most distinctive turns of a session
+  copass index                    Index this project's sessions into memory
+  copass status                   Show memory index status
+  copass export <out-dir>         Export sessions as ATIF, funes JSONL or Markdown
 
 Relay options:
   --to <agent>        Start that agent here with the hand-over, e.g. --to codex
@@ -70,10 +88,31 @@ Relay options:
   --no-copy           Leave the clipboard alone
   --exclude <agent>   Ignore an agent's sessions; repeatable (e.g. the agent you are in)
   --include-self      Allow handing over the session copass is running inside
-  --no-redact         Keep secrets in the output (not recommended)
-  --dir <path>        Project directory (default: current directory)
 
-list options: --from, --exclude, --dir, --json
+Memory and export options:
+  --from <agent>      Agent filter (relay, list, sessions, recall, export, index)
+  --from <n>          First turn seq (get, scan, sketch)
+  --to <agent>        Target agent (relay); validated as an agent filter on memory/export commands
+  --to <n>            Last turn seq (get, scan, sketch)
+  --session <id>      Session id prefix (relay, get, scan, sketch, export)
+  --exclude <agent>   Ignore an agent's sessions; repeatable (list, sessions, index)
+  --k <n>             Number of recall hits (default 8)
+  --channel <name>    Recall channel: prompt, reply, tool, plan, compaction (aliases: user, assistant, tools)
+  --since <day>       Start day, YYYY-MM-DD (recall, sessions, export)
+  --until <day>       End day, YYYY-MM-DD (recall, sessions, export)
+  --all               Search or list across all projects/indexed sessions
+  --limit <n>         Page size for sessions
+  --offset <n>        Page offset for sessions
+  --units <n>         Number of sketch units (default 8)
+  --context <n>       Scan excerpt context characters (default 100)
+  --max-chars <n>     Maximum output characters (get, sketch)
+  --format <fmt>      Export format: atif, funes, md (default atif)
+  --oneline           One-line recall output
+  --ignore-case, -i   Case-insensitive literal scan
+  --no-sync           Read memory without syncing the project first
+  --json              Print machine-readable JSON
+  --dir <path>        Project directory (default: current directory)
+  --no-redact         Keep secrets in output and exports (not recommended)
 
 Agents: ${AGENT_NAMES.join(', ')}
 
@@ -275,6 +314,28 @@ function skill() {
   process.stdout.write(`\n  Installed the copass skill for your agents:\n${written.map((f) => `   ${f}`).join('\n')}\n\n  In the next agent, just say "continue where I left off".\n\n`);
 }
 
+// ─── memory commands ─────────────────────────────────────────────────────────
+
+const MEMORY_COMMANDS = {
+  recall: cmdRecall,
+  get: cmdGet,
+  scan: cmdScan,
+  sketch: cmdSketch,
+  export: cmdExport,
+  status: (values, _args, project, ctx, helpers) => cmdStatus(values, project, ctx, helpers),
+  index: (values, _args, project, ctx, helpers) => cmdIndex(values, project, ctx, helpers),
+  sessions: (values, _args, project, ctx, helpers) => cmdSessions(values, project, ctx, helpers),
+};
+
+async function memoryCommand(command, values, positionals) {
+  const handler = MEMORY_COMMANDS[command];
+  if (!handler) throw new UsageError(`Unknown command "${command}". Run \`copass --help\`.`);
+  const project = resolveProject(values.dir ?? process.cwd());
+  const ctx = defaultContext();
+  const helpers = { UsageError, checkAgent, ago, paint };
+  return handler(values, positionals.slice(1), project, ctx, helpers);
+}
+
 // ─── main ────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -288,6 +349,20 @@ async function main() {
       budget: { type: 'string' },
       dir: { type: 'string' },
       exclude: { type: 'string', multiple: true },
+      k: { type: 'string' },
+      channel: { type: 'string' },
+      since: { type: 'string' },
+      until: { type: 'string' },
+      limit: { type: 'string' },
+      offset: { type: 'string' },
+      units: { type: 'string' },
+      context: { type: 'string' },
+      format: { type: 'string' },
+      'max-chars': { type: 'string' },
+      all: { type: 'boolean' },
+      oneline: { type: 'boolean' },
+      'no-sync': { type: 'boolean' },
+      'ignore-case': { type: 'boolean', short: 'i' },
       return: { type: 'boolean' },
       stdout: { type: 'boolean' },
       'no-copy': { type: 'boolean' },
@@ -305,7 +380,7 @@ async function main() {
   if (command === 'relay') return relay(values);
   if (command === 'list') return list(values);
   if (command === 'install-skill') return skill();
-  throw new UsageError(`Unknown command "${command}". Run \`copass --help\`.`);
+  return memoryCommand(command, values, positionals);
 }
 
 // `copass list | head` closes the pipe early; that is not an error.
